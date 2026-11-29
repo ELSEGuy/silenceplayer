@@ -3,6 +3,10 @@
 </p>
 
 <p align="center">
+  <strong>Silence Player</strong>
+</p>
+
+<p align="center">
   <strong>Ambient audio that automatically fills the silence.</strong>
 </p>
 
