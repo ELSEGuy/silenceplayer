@@ -358,9 +358,11 @@ class FakeSimpleVolume:
 
 
 class FakeSession:
-    def __init__(self, pid, control):
+    def __init__(self, pid, control, instance=None):
         self.ProcessId = pid
         self.SimpleAudioVolume = control
+        if instance is not None:
+            self.InstanceIdentifier = instance      # one per output device, like pycaw's
 
 
 def test_fades_use_windows_mixer_volume_when_available(player_factory, make_config,
@@ -398,6 +400,78 @@ def test_session_volume_falls_back_to_vlc(appmod):
     assert calls == [0.125]              # VLC's mapping: (50 %)³
     none = appmod._SessionVolume(pid=42, sessions_source=lambda: [])
     assert none.set(50) is False
+
+
+def test_session_volume_follows_the_output_device(appmod, monkeypatch):
+    """Switching Windows' output device gives VLC a new mixer session. The old
+    control still accepts changes without an error, so the volume must be
+    looked up again, or a duck would change a session nobody hears."""
+    old, new = FakeSimpleVolume(), FakeSimpleVolume()
+    sessions = [FakeSession(42, old, "speakers")]
+    monkeypatch.setattr(appmod._SessionVolume, "REFRESH_SECONDS", 0.0)
+    monkeypatch.setattr(appmod._SessionVolume, "LOOKUP_INTERVAL", 0.0)
+    sv = appmod._SessionVolume(pid=42, sessions_source=lambda: list(sessions))
+    assert sv.set(100) is True
+    sessions[:] = [FakeSession(42, new, "headset")]          # output switched
+    assert sv.set(50) is True
+    assert new.levels[-1] == 0.125 and old.levels == [1.0]   # only the new one is ducked
+
+
+def test_session_volume_sync_gives_a_new_session_the_current_level(appmod, monkeypatch):
+    """Output switched while ducked and nothing is changing the volume: the new
+    session must not stay at its own (full) volume."""
+    old, new = FakeSimpleVolume(), FakeSimpleVolume()
+    sessions = [FakeSession(42, old, "speakers")]
+    monkeypatch.setattr(appmod._SessionVolume, "SYNC_SECONDS", 0.0)
+    monkeypatch.setattr(appmod._SessionVolume, "LOOKUP_INTERVAL", 0.0)
+    sv = appmod._SessionVolume(pid=42, sessions_source=lambda: list(sessions))
+    sv.set(50)
+    sv.sync()
+    assert old.levels == [0.125]                  # nothing new: left alone
+    sessions[:] = [FakeSession(42, new, "headset")]
+    sv.sync()
+    assert new.levels == [0.125]
+    sv.sync()
+    assert new.levels == [0.125]                  # not applied again and again
+
+
+def test_session_volume_keeps_working_controls_when_the_lookup_fails(appmod, monkeypatch):
+    control = FakeSimpleVolume()
+    broken = []
+
+    def source():
+        if broken:
+            raise OSError("COM error")
+        return [FakeSession(42, control, "speakers")]
+
+    monkeypatch.setattr(appmod._SessionVolume, "REFRESH_SECONDS", 0.0)
+    monkeypatch.setattr(appmod._SessionVolume, "LOOKUP_INTERVAL", 0.0)
+    sv = appmod._SessionVolume(pid=42, sessions_source=source)
+    assert sv.set(100) is True
+    broken.append(True)
+    assert sv.set(50) is True                     # a failed lookup is not "no session"
+    assert control.levels[-1] == 0.125
+
+
+def test_duck_after_the_output_device_changed(player_factory, make_config, audio_files,
+                                              fast_timing, monkeypatch, appmod):
+    """The reported bug: output switched in Windows, then external sound is
+    detected. The app said "ducked" but the sound stayed loud."""
+    import os
+    monkeypatch.setattr(appmod._SessionVolume, "REFRESH_SECONDS", 0.0)
+    monkeypatch.setattr(appmod._SessionVolume, "LOOKUP_INTERVAL", 0.0)
+    speakers, headset = FakeSimpleVolume(), FakeSimpleVolume()
+    sessions = [FakeSession(os.getpid(), speakers, "speakers")]
+    monkeypatch.setattr(appmod, "list_sessions", lambda: list(sessions))
+    folder, (song,) = audio_files("office.opus")
+    cfg = make_config(mode="single", mp3_path=song, fade_enabled=True, max_volume=80)
+    app, player, mp = player_factory(cfg)
+    player.play(cfg)
+    assert wait_until(lambda: speakers.levels and abs(speakers.levels[-1] - 0.8 ** 3) < 1e-9)
+    sessions[:] = [FakeSession(os.getpid(), headset, "headset")]     # output switched
+    player.duck(40)
+    assert wait_until(lambda: headset.levels and abs(headset.levels[-1] - 0.4 ** 3) < 1e-9)
+    player.stop()
 
 
 def test_audible_until_fade_out_has_finished(player_factory, make_config, audio_files,

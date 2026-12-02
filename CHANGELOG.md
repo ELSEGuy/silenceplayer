@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.4.2
+
+### Fixed
+- **Ducking after you switch the audio output.** After changing the output
+  device in Windows (speakers to headset, say), Silence Player could say
+  "ducked" while the ambient sound stayed at full volume: the volume change
+  went to the old device. It now follows the sound to the new device, also
+  while it is already ducked or at a lower Max Volume.
+
 ## v1.4.1
 
 Silence Player works exactly as in 1.4.0: this release tidies up the project

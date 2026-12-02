@@ -43,52 +43,96 @@ class _SessionVolume:
     with level = volume³), so calling it directly gives identical loudness,
     applied instantly. Falls back to VLC when the session can't be found
     (before the first stream exists, or if pycaw fails).
+
+    The control belongs to the audio session on one output device. When
+    Windows' output device is switched, VLC moves its stream to the new device
+    and that is a new session, while the old control still accepts volume
+    changes without an error. So the sessions are looked up again regularly
+    (set() and sync()) and a session that shows up is given the current level.
     """
 
-    LOOKUP_INTERVAL = 0.1
+    LOOKUP_INTERVAL = 0.1       # never look up more often than this
+    REFRESH_SECONDS = 1.0       # set() looks the sessions up again after this long
+    SYNC_SECONDS = 2.0          # sync() looks them up this often
 
     def __init__(self, pid=None, sessions_source=None):
         self._pid = pid or os.getpid()
         self._sessions_source = sessions_source or (lambda: list_sessions())
         self._controls = []
+        self._known = set()               # identifiers of the sessions in _controls
+        self._level = None                # last level given (0-1), None before the first
         self._last_lookup = float("-inf")
+        self._last_sync = float("-inf")
         self._lock = threading.Lock()
 
     def refresh(self):
+        """The audio stream was (re)opened: look the sessions up again now."""
         with self._lock:
             self._last_lookup = float("-inf")
-            if not self._controls:
-                self._lookup_locked()
+            self._lookup_locked()
 
-    def _lookup_locked(self):
+    def sync(self):
+        """Called regularly while playing: if the sound moved to another output
+        device (a new session), give that session the current volume, so a
+        ducked or quiet level doesn't jump back to full when nothing is
+        changing the volume."""
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last_sync < self.SYNC_SECONDS:
+                return
+            self._last_sync = now
+            self._lookup_locked()
+
+    @staticmethod
+    def _session_key(session, index):
+        try:
+            return session.InstanceIdentifier       # includes the output device
+        except Exception:
+            return ("position", index)
+
+    def _lookup_locked(self, apply_level=True):
         now = time.monotonic()
         if now - self._last_lookup < self.LOOKUP_INTERVAL:
             return
         self._last_lookup = now
-        controls = []
+        found = {}
         try:
             for session in self._sessions_source():
                 try:
                     if session.ProcessId == self._pid:
-                        controls.append(session.SimpleAudioVolume)
+                        found[self._session_key(session, len(found))] = session.SimpleAudioVolume
                 except Exception:
                     continue
         except Exception:
+            # Couldn't look: keep what we have rather than lose a working control.
             log_throttled("session_volume_lookup", logging.WARNING,
                           "Could not list audio sessions for volume control", exc_info=True)
-        if controls and not self._controls:
+            return
+        if found and not self._controls:
             log.info("Using Windows mixer volume for fades (%d session%s)",
-                     len(controls), "s" if len(controls) != 1 else "")
-        self._controls = controls
+                     len(found), "s" if len(found) != 1 else "")
+        elif set(found) - self._known and self._known:
+            log.info("Audio output changed; mixer volume now follows %d session%s",
+                     len(found), "s" if len(found) != 1 else "")
+        for key, control in found.items():
+            if apply_level and key not in self._known and self._level is not None:
+                try:
+                    control.SetMasterVolume(self._level, None)
+                except Exception:
+                    log_throttled("session_volume_set", logging.WARNING,
+                                  "Setting Windows mixer volume failed", exc_info=True)
+        self._known = set(found)
+        self._controls = list(found.values())
 
     def set(self, percent):
         """Set volume (0-100, VLC scale). Returns False if not possible right now."""
         level = max(0.0, min(1.0, percent / 100.0)) ** 3
         with self._lock:
+            self._level = level
+            if not self._controls or time.monotonic() - self._last_lookup >= self.REFRESH_SECONDS:
+                self._lookup_locked(apply_level=False)      # the loop below sets every control
             if not self._controls:
-                self._lookup_locked()
-                if not self._controls:
-                    return False
+                return False
             try:
                 for control in self._controls:
                     control.SetMasterVolume(level, None)
@@ -98,6 +142,7 @@ class _SessionVolume:
                               "Setting Windows mixer volume failed; using VLC volume",
                               exc_info=True)
                 self._controls = []
+                self._known = set()
                 return False
 
 
@@ -656,6 +701,7 @@ class AmbientPlayer:
         # Also returns when the user picks another file (switch_single).
         while (not s.stop_event.is_set() and s.switch_to is None
                and (self._is_playing() or s.paused)):
+            self._session_volume.sync()
             s.stop_event.wait(self.SWITCH_POLL_SECONDS if s.paused else self.POLL_SECONDS)
 
     SWITCH_POLL_SECONDS = 0.1
