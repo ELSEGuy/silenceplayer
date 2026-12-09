@@ -13,6 +13,7 @@ from .logs import log, log_throttled
 from .paths import BUNDLE_DIR
 from .sources import (
     SUPPORTED_LABEL,
+    PlaylistOrder,
     ResumeState,
     collect_playlist,
     plan_playlist_start,
@@ -486,7 +487,8 @@ class AmbientPlayer:
             else:
                 folder = config["playlist_folder"]
                 s = _PlaybackSession("playlist", folder)
-                index, start_pos = plan_playlist_start(folder, files, resume)
+                index, start_pos = plan_playlist_start(
+                    folder, files, resume, shuffle=config.get("playlist_shuffle") is True)
                 s.current_path, s.current_index, s.pending_pos = files[index], index, start_pos
                 target, args = self._run_playlist, (s, files, index, start_pos, max_vol)
 
@@ -781,14 +783,17 @@ class AmbientPlayer:
     def _run_playlist(self, s, files, index, start_pos, max_vol):
         with self._lock:
             self._target_vol = max_vol
+        order = PlaylistOrder(len(files))
+        last = index
         failures = 0
         while not s.stop_event.is_set():
             loop_mode = self.app.config.get("playlist_loop_mode", "loop_playlist")
-            if index >= len(files):
+            if index is None:                       # the end of the playlist
                 if loop_mode == "loop_playlist":
-                    index = 0
+                    index = order.new_round(last, self._shuffle())
                 else:
                     return
+            last = index
             path = files[index]
             self.app.set_status(f"Playing: {os.path.basename(path)}")
             if not self._start_track(s, path, start_pos, index, fade=True):
@@ -799,7 +804,7 @@ class AmbientPlayer:
                     s.error = "None of the files in the playlist could be played."
                     self.app.set_status(s.error)
                     return
-                index += 1
+                index = order.next(index, self._shuffle())
                 start_pos = 0.0
                 continue
             failures = 0
@@ -812,4 +817,8 @@ class AmbientPlayer:
                 continue            # same index: the next iteration loads it once
             if current_mode == "stop":
                 return
-            index += 1
+            index = order.next(index, self._shuffle())
+
+    def _shuffle(self):
+        """Shuffle is read before every track, so switching it applies to the next one."""
+        return self.app.config.get("playlist_shuffle", False) is True

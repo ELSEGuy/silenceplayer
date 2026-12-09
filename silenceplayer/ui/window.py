@@ -841,6 +841,20 @@ class App:
         round_corners(playlist_card)
         label(playlist_card, "Ambient Sound Playlist (Folder)", bold=True).grid(
             row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        # Shuffle shares the title row (the card stays as tall as the Single one).
+        shuffle_row = tk.Frame(playlist_card, bg=CARD)
+        shuffle_row.grid(row=0, column=0, columnspan=3, sticky="e", pady=(0, 4))
+        label(shuffle_row, "Shuffle", size=9, bold=True, color=DIM).pack(side="left", padx=(0, 8))
+        self.shuffle_var = tk.BooleanVar(value=self.config.get("playlist_shuffle", False) is True)
+
+        def toggle_shuffle(on):
+            """Applies from the next song, also while playing."""
+            self.shuffle_var.set(on)
+            self.config["playlist_shuffle"] = on
+
+        self.shuffle_switch = Switch(shuffle_row, value=self.shuffle_var.get(),
+                                     command=toggle_shuffle)
+        self.shuffle_switch.pack(side="left")
         self.playlist_var = tk.StringVar()
         self.playlist_browse_btn = button(playlist_card, "Browse", self._browse_playlist)
         self.playlist_browse_btn.config(disabledforeground=theme.DISABLED)

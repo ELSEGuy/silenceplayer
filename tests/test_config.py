@@ -315,3 +315,10 @@ def test_new_mirror_defaults_added_once(appmod):
     cfg["mirror_apps"] = [a for a in cfg["mirror_apps"] if a["name"] != "obs64.exe"]
     again, _ = appmod.sanitize_config(cfg)
     assert "obs64.exe" not in [a["name"] for a in again["mirror_apps"]]
+
+
+def test_playlist_shuffle_setting(appmod):
+    assert appmod.sanitize_config({})[0]["playlist_shuffle"] is False
+    assert appmod.sanitize_config({"playlist_shuffle": True})[0]["playlist_shuffle"] is True
+    cfg, problems = appmod.sanitize_config({"playlist_shuffle": "yes"})
+    assert cfg["playlist_shuffle"] is False and len(problems) == 1

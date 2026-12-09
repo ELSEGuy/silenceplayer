@@ -702,3 +702,86 @@ def test_switch_to_a_missing_file_stops_with_a_message(player_factory, make_conf
     player.switch_single(waves)
     _wait_finished(player)
     assert "waves.opus" in (player.last_error or "")
+
+
+# ── shuffle ──────────────────────────────────────────────────────────────────
+
+def test_playlist_order_shuffles_each_track_once_per_round(appmod):
+    import random
+    order = appmod.PlaylistOrder(5, rng=random.Random(7))
+    first = 2
+    seen = [first]
+    nxt = order.next(first, shuffle=True)
+    while nxt is not None:
+        seen.append(nxt)
+        nxt = order.next(nxt, shuffle=True)
+    assert sorted(seen) == [0, 1, 2, 3, 4]              # every track once, then the round ends
+    again = order.new_round(seen[-1], shuffle=True)
+    assert again != seen[-1], "a new round doesn't repeat the track that just played"
+    rounds = set()
+    for seed in range(20):                              # and the order really changes
+        o = appmod.PlaylistOrder(5, rng=random.Random(seed))
+        run, i = [0], o.next(0, True)
+        while i is not None:
+            run.append(i)
+            i = o.next(i, True)
+        rounds.add(tuple(run))
+    assert len(rounds) > 5
+
+
+def test_playlist_order_in_folder_order_and_switching_mid_round(appmod):
+    import random
+    order = appmod.PlaylistOrder(4, rng=random.Random(1))
+    assert [order.next(0, False), order.next(1, False), order.next(2, False),
+            order.next(3, False)] == [1, 2, 3, None]
+    assert order.new_round(3, shuffle=False) == 0
+    mid = appmod.PlaylistOrder(4, rng=random.Random(1))
+    assert mid.next(0, False) == 1
+    rest = [mid.next(1, True)]                           # shuffle switched on
+    while rest[-1] is not None:
+        rest.append(mid.next(rest[-1], True))
+    assert sorted(rest[:-1]) == [2, 3], "tracks already played this round aren't repeated"
+    assert appmod.PlaylistOrder(1).new_round(0, shuffle=True) == 0
+
+
+def test_shuffle_without_resume_starts_at_a_random_track(appmod):
+    import random
+    files = [f"/m/{i}.mp3" for i in range(6)]
+    starts = {appmod.plan_playlist_start("/m", files, None, shuffle=True,
+                                         rng=random.Random(s))[0] for s in range(30)}
+    assert len(starts) > 1
+    assert appmod.plan_playlist_start("/m", files, None) == (0, 0.0)
+    resume = appmod.ResumeState("playlist", "/m", files[3], 3, 42.0)
+    assert appmod.plan_playlist_start("/m", files, resume, shuffle=True) == (3, 42.0)
+
+
+def test_shuffled_playlist_plays_every_song_once_then_reshuffles(player_factory, make_config,
+                                                                 audio_files, fast_timing):
+    folder, songs = audio_files("01.mp3", "02.mp3", "03.mp3", "04.mp3")
+    cfg = make_config(mode="playlist", playlist_folder=folder, playlist_shuffle=True,
+                      playlist_loop_mode="loop_playlist", fade_enabled=False)
+    app, player, mp = player_factory(cfg)
+    player.play(cfg)
+    for n in range(1, 6):
+        _wait_loaded(mp, n, player)
+        mp.finish()
+    _wait_loaded(mp, 6, player)
+    first_round = mp.loads[:4]
+    assert sorted(first_round) == sorted(songs)
+    assert mp.loads[4] != mp.loads[3]                  # round 2 doesn't repeat the last song
+    player.stop(wait=True, timeout=3)
+
+
+def test_without_shuffle_the_playlist_plays_in_folder_order(player_factory, make_config,
+                                                            audio_files, fast_timing):
+    folder, songs = audio_files("01.mp3", "02.mp3", "03.mp3")
+    cfg = make_config(mode="playlist", playlist_folder=folder, playlist_shuffle=False,
+                      fade_enabled=False)
+    app, player, mp = player_factory(cfg)
+    player.play(cfg)
+    _wait_loaded(mp, 1, player)
+    assert mp.loads[0] == songs[0]                      # no shuffle: first song first
+    mp.finish()
+    _wait_loaded(mp, 2, player)
+    assert mp.loads[1] == songs[1]
+    player.stop(wait=True, timeout=3)

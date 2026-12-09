@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import glob
 import os
+import random
 from typing import NamedTuple
 
 
@@ -33,6 +34,37 @@ def collect_playlist(folder: str) -> list[str]:
         files.extend(glob.glob(os.path.join(folder, ext)))
     # dict.fromkeys de-duplicates while keeping order (glob can be case-insensitive)
     return sorted(dict.fromkeys(f for f in files if os.path.isfile(f)))
+
+
+class PlaylistOrder:
+    """Which track of a playlist comes next: in folder order, or shuffled.
+
+    Shuffled, every track plays once per round in random order; the next
+    round is a new order that doesn't start with the track that just played.
+    Shuffle can be switched on or off between tracks: switched on mid-round,
+    the tracks already played this round aren't played again in it.
+    """
+
+    def __init__(self, count, rng=None):
+        self.count = count
+        self._rng = rng or random.Random()
+        self._played = set()               # this round
+
+    def next(self, current, shuffle):
+        """The track after `current`, or None when this round is over."""
+        self._played.add(current)
+        if shuffle:
+            left = [i for i in range(self.count) if i not in self._played]
+            return self._rng.choice(left) if left else None
+        nxt = current + 1
+        return nxt if nxt < self.count else None
+
+    def new_round(self, last, shuffle):
+        """First track of the next round (Loop Playlist)."""
+        self._played = set()
+        if shuffle and self.count > 1:
+            return self._rng.choice([i for i in range(self.count) if i != last])
+        return 0
 
 
 def validate_ambient_source(cfg: dict) -> str | None:
@@ -79,18 +111,20 @@ def plan_single_start(path: str, resume: ResumeState | None) -> float:
 
 
 def plan_playlist_start(folder: str, files: list[str],
-                        resume: ResumeState | None) -> tuple[int, float]:
+                        resume: ResumeState | None, shuffle: bool = False,
+                        rng=random) -> tuple[int, float]:
     """Return (index, seconds) to start a playlist at.
 
     - Same folder and the saved track still exists → that track at the saved time.
     - Same folder but the saved track is gone → the track that now sits in its
       place in sort order, from the beginning (never someone else's timestamp).
-    - Different folder, other mode, or nothing saved → first track.
+    - Different folder, other mode, or nothing saved → first track (a random
+      one with shuffle).
     """
     if not files:
         return 0, 0.0
     if resume is None or resume.mode != "playlist" or not same_path(resume.source, folder):
-        return 0, 0.0
+        return (rng.randrange(len(files)) if shuffle else 0), 0.0
     for i, f in enumerate(files):
         if same_path(f, resume.path):
             return i, max(0.0, float(resume.position))

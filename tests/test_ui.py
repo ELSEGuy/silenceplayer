@@ -428,6 +428,22 @@ def test_locked_hint_is_visible_and_stays(appmod, root, cfg_path, tmp_path, fast
     a.monitor.stop(wait=True)
 
 
+def test_shuffle_switch_on_the_playlist_card(appmod, root, cfg_path, tmp_path, fast_timing):
+    folder = tmp_path / "ambient"
+    folder.mkdir()
+    (folder / "rain.mp3").write_bytes(b"")
+    cfg_path.write_text(json.dumps({"mode": "playlist", "playlist_folder": str(folder)}))
+    a = make_app(appmod, root)
+    assert a.monitoring                       # shuffle stays usable while monitoring
+    assert a.config["playlist_shuffle"] is False and a.shuffle_switch.get() is False
+    a.shuffle_switch.invoke()
+    assert a.config["playlist_shuffle"] is True
+    a._save_settings()
+    assert json.loads(cfg_path.read_text())["playlist_shuffle"] is True
+    a.player.stop(wait=True, timeout=3)
+    a.monitor.stop(wait=True)
+
+
 def test_settings_layout(appmod, root, cfg_path, fast_timing):
     a = make_app(appmod, root)
     a._show_window()
