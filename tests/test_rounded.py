@@ -127,6 +127,23 @@ def test_round_box_wraps_an_entry(root):
     assert left.winfo_height() == box.winfo_height()
 
 
+def test_pill_ends_cover_the_frame_exactly_at_odd_heights(root):
+    """Windows rounds a centred position down: an end centred in a 31 px tall
+    field sat 1 px low and the field's square top edge showed above it."""
+    holder = tk.Frame(root, bg="#2a2a3e")
+    holder.pack()
+    for height in (30, 31, 33):
+        box = tk.Frame(holder, bg="#313244", width=300, height=height)
+        box.pack_propagate(False)
+        box.pack(pady=2)
+        round_corners(box)
+        pump(root, 0.05)
+        for piece, anchor in zip(box.round_end_pieces, ("nw", "ne"), strict=True):
+            info = piece.place_info()
+            assert info["anchor"] == anchor and float(info["rely"]) == 0
+            assert piece.winfo_y() == 0 and piece.winfo_height() == height
+
+
 def test_round_corners_switch_between_pill_and_corners_when_resized(root):
     holder = tk.Frame(root, bg="#2a2a3e")
     holder.pack()

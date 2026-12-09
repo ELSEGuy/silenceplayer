@@ -237,12 +237,15 @@ def round_corners(frame, radius=RADIUS, outer=None):
         shown["mode"] = ("ends", height)
         for piece in corners.values():
             piece.place_forget()
-        for side, relx in (("w", 0), ("e", 1)):
+        # Pinned to the top, not centred: an end is exactly as tall as the
+        # frame, and centring it in an odd height put it 1 px low on Windows,
+        # where the frame's square top edge then showed above the round end.
+        for side, relx, anchor in (("w", 0, "nw"), ("e", 1, "ne")):
             img = capsule_end_photo(frame, height, fill, outer, side)
             piece = ends[side]
             piece.configure(image=img)
             piece.image = img
-            piece.place(relx=relx, rely=0.5, anchor=side, bordermode="outside")
+            piece.place(relx=relx, rely=0, anchor=anchor, bordermode="outside")
             piece.lower()
 
     def on_configure(event):
