@@ -378,6 +378,56 @@ def test_mode_is_locked_while_monitoring(appmod, root, cfg_path, tmp_path, fast_
     a.monitor.stop(wait=True)
 
 
+def test_locked_hint_is_visible_and_stays(appmod, root, cfg_path, tmp_path, fast_timing,
+                                          monkeypatch):
+    """Clicking a greyed-out control: a bubble next to it and a warning-coloured
+    status bar, both kept for a few seconds even though the monitor rewrites
+    the status bar twice a second."""
+    monkeypatch.setattr(appmod.App, "HINT_MS", 400)
+    song = tmp_path / "rain.mp3"
+    song.write_bytes(b"")
+    cfg_path.write_text(json.dumps({"mode": "single", "mp3_path": str(song)}))
+    a = make_app(appmod, root)
+    a._show_window()
+    pump(root, 0.1)
+    assert a.monitoring
+    pill = a.mode_pill
+    x, y = pill.center_of("playlist")
+    pill.event_generate("<ButtonPress-1>", x=x, y=y)
+    pill.event_generate("<ButtonRelease-1>", x=x, y=y)
+    pump(root, 0.05)
+    assert a.status_var.get() == a.MODE_LOCKED
+    assert a.status_label.cget("fg") == appmod.theme.WARNING
+    tip = a._hint_tip
+    assert tip is not None and tip.winfo_exists()
+    # just under the mode control, at the greyed-out choice
+    assert abs(tip.winfo_rooty() - (pill.winfo_rooty() + pill.winfo_height() + 6)) <= 2
+    middle = tip.winfo_rootx() + tip.winfo_width() / 2
+    assert abs(middle - (pill.winfo_rootx() + x)) <= 2 or tip.winfo_rootx() > root.winfo_rootx()
+
+    a.set_status("Silence detected... playing in 9s")       # the monitor, meanwhile
+    pump(root, 0.15)
+    assert a.status_var.get() == a.MODE_LOCKED, "the hint must not be overwritten"
+
+    pump(root, 0.4)                                           # HINT_MS later
+    assert a._hint_tip is None
+    assert a.status_var.get() == "Silence detected... playing in 9s"
+    assert a.status_label.cget("fg") == appmod.theme.LABEL
+
+    a._playlist_locked_hint()                                 # clicking elsewhere closes it
+    a._hint_shown_at -= 1
+    a.title_label.event_generate("<ButtonPress-1>")
+    pump(root, 0.05)
+    assert a._hint_tip is None
+    assert a.status_var.get() == a.PLAYLIST_LOCKED            # the status bar keeps it
+
+    a._toggle_monitoring()                                    # stopping makes it obsolete
+    assert a.status_var.get() == "Monitoring stopped."
+    assert a.status_label.cget("fg") == appmod.theme.LABEL
+    a.player.stop(wait=True, timeout=3)
+    a.monitor.stop(wait=True)
+
+
 def test_settings_layout(appmod, root, cfg_path, fast_timing):
     a = make_app(appmod, root)
     a._show_window()

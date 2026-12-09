@@ -102,6 +102,9 @@ class App:
         self._suggested  = []
         self.monitoring  = False
         self._status     = "Ready."
+        self._hint_after = None          # a hint on a greyed-out control is showing
+        self._hint_tip = None
+        self._hint_shown_at = 0.0
         self.tray        = None
         self.instance    = instance
         self._startup    = StartupEntry()
@@ -192,7 +195,77 @@ class App:
         if msg == self._status:
             return
         self._status = msg
-        self.call_in_ui(self.status_var.set, msg)
+        self.call_in_ui(self._show_status)
+
+    def _show_status(self):
+        if self._hint_after is not None:
+            return            # a hint is showing; the latest status comes back after it
+        self.status_var.set(self._status)
+
+    # ── hints on greyed-out controls ──
+    #
+    # Clicking a control that is greyed out while monitoring says why, next to
+    # the control (a small bubble, like a Windows teaching tip) and in the status
+    # bar, in the warning colour. Both stay HINT_MS: the monitor rewrites the
+    # status bar twice a second, which used to wipe the hint out at once.
+
+    HINT_MS = 4000
+
+    def show_hint(self, message, widget, x=None):
+        """Show `message` near `widget` (horizontally at `x` inside it, or its
+        middle) and in the status bar, for HINT_MS."""
+        if self._hint_after is not None:
+            self.root.after_cancel(self._hint_after)
+        self._hint_after = self.root.after(self.HINT_MS, self._end_hint)
+        self.status_var.set(message)
+        self.status_label.config(fg=theme.WARNING)
+        self._show_hint_bubble(message, widget, x)
+
+    def _show_hint_bubble(self, message, widget, x=None):
+        self._hide_hint_bubble()
+        if self.root.state() == "withdrawn" or not widget.winfo_ismapped():
+            return
+        tip = tk.Toplevel(self.root)
+        tip.wm_overrideredirect(True)
+        bubble = tk.Label(tip, text=message, bg=theme.PANE, fg=theme.WARNING,
+                          font=("Segoe UI", 9, "bold"), padx=12, pady=6, bd=0)
+        bubble.pack()
+        bubble.bind("<ButtonPress>", lambda e: self._hide_hint_bubble())
+        tip.update_idletasks()
+        mid = widget.winfo_rootx() + (widget.winfo_width() / 2 if x is None else x)
+        left = round(mid - tip.winfo_reqwidth() / 2)
+        win_left = self.root.winfo_rootx()
+        win_right = win_left + self.root.winfo_width()
+        left = max(win_left + 8, min(left, win_right - 8 - tip.winfo_reqwidth()))
+        top = widget.winfo_rooty() + widget.winfo_height() + 6
+        tip.wm_geometry(f"+{left}+{top}")
+        round_window_corners(tip, theme.WARNING)   # Windows 11 border in the hint's colour
+        self._hint_tip = tip
+        self._hint_shown_at = time.monotonic()
+
+    def _hide_hint_bubble(self, event=None):
+        tip = self._hint_tip
+        if tip is None:
+            return
+        # The click that showed the bubble reaches the window too: not a dismissal.
+        if event is not None and time.monotonic() - self._hint_shown_at < 0.2:
+            return
+        self._hint_tip = None
+        try:
+            tip.destroy()
+        except tk.TclError:
+            pass
+
+    def _end_hint(self):
+        if self._hint_after is not None:
+            try:
+                self.root.after_cancel(self._hint_after)
+            except (tk.TclError, ValueError):
+                pass
+        self._hint_after = None
+        self._hide_hint_bubble()
+        self.status_label.config(fg=theme.LABEL)
+        self.status_var.set(self._status)
 
     # ── config persistence ──
     #
@@ -519,6 +592,7 @@ class App:
         if self._commit_inputs():
             self._revert_invalid_fields()   # invalid typed values never applied
         self.root.withdraw()
+        self._hide_hint_bubble()
         self._stop_playing_now()
 
     def _quit(self):
@@ -528,6 +602,7 @@ class App:
         log.info("Quit requested")
         self.monitoring = False
         self.root.withdraw()
+        self._hide_hint_bubble()
         self._stop_playing_now()
 
         self.updater.stop()
@@ -687,6 +762,8 @@ class App:
                                      padx=side_pad,
                                      wraplength=max(240, self.WINDOW_W - 2 * side_pad - 16))
         self.status_label.pack(fill="x")
+        # Any click in the window closes a hint bubble (the status bar keeps it).
+        self.root.bind("<ButtonPress>", self._hide_hint_bubble, add="+")
         tk.Label(status_frame, text=version_text, bg=theme.PANE, fg=theme.DISABLED,
                  font=("Segoe UI", 8)).place(in_=self.status_label, relx=0, rely=0.5,
                                              x=10, anchor="w")
@@ -1489,11 +1566,13 @@ class App:
 
     def _mode_locked_hint(self, val):
         if self.monitoring and self.mode_var.get() != val:
-            self.set_status(self.MODE_LOCKED)
+            x, _y = self.mode_pill.center_of(val)
+            self.show_hint(self.MODE_LOCKED, self.mode_pill, x)
 
     def _playlist_locked_hint(self, event=None):
         if self.monitoring:
-            self.set_status(self.PLAYLIST_LOCKED)
+            widget = event.widget if event is not None else self.playlist_browse_btn
+            self.show_hint(self.PLAYLIST_LOCKED, widget)
 
     def _browse_playlist(self):
         # The playlist can't change under a running monitor: stop it first.
@@ -1551,6 +1630,8 @@ class App:
     # ── monitoring ──
 
     def _set_monitoring_ui(self, on):
+        if self._hint_after is not None:
+            self._end_hint()
         if on:
             self.start_btn.config(text="Stop Monitoring", fg=theme.ERROR)
         else:
