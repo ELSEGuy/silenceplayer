@@ -272,10 +272,10 @@ def test_mirroring_app_is_ignored(appmod, make_config):
     clock = Clock()
     apps = set()
     app, mon = make_monitor(appmod, make_config, lambda ex: set(apps), clock=clock)
-    app.mirror_fix = FakeFix({"signalrgb.exe": False})
+    app.mirror_fix = FakeFix({"wallpaper64.exe": False})
     state, ev = _start_ambient(appmod, mon, app, clock, apps)
     clock.t += 5
-    apps.add("signalrgb.exe")            # reacts to our ambient sound
+    apps.add("wallpaper64.exe")            # reacts to our ambient sound
     mon._tick(state, ev)
     assert app.player.stops == 0 and state.ambient_triggered
 
@@ -387,13 +387,13 @@ def test_discord_stream_scenario_from_the_bug_report(appmod, make_config):
 
 
 def test_mirror_app_still_ignored_while_an_excluded_app_plays(appmod, make_config):
-    """SignalRGB mirroring an excluded app's sound must not block ambient."""
+    """Wallpaper Engine mirroring an excluded app's sound must not block ambient."""
     clock = Clock()
     app, mon = make_monitor(
         appmod, make_config,
-        lambda ex: _playing(appmod, {"signalrgb.exe"}, excluded_audible={"spotify.exe"}),
+        lambda ex: _playing(appmod, {"wallpaper64.exe"}, excluded_audible={"spotify.exe"}),
         clock=clock, silence_seconds=5)
-    app.mirror_fix = FlexFix({"signalrgb.exe": False})
+    app.mirror_fix = FlexFix({"wallpaper64.exe": False})
     state, ev = appmod._MonitorState(), threading.Event()
     mon._tick(state, ev)
     clock.t += 6
@@ -407,7 +407,7 @@ def test_mirror_filter_stays_on_while_ambient_fades_out(appmod, make_config):
     app, mon = make_monitor(appmod, make_config, lambda ex: _playing(appmod, apps),
                             clock=clock, silence_seconds=5, duck_percent=0)
     app.player = AudiblePlayer()
-    app.mirror_fix = FlexFix({"signalrgb.exe": False})
+    app.mirror_fix = FlexFix({"wallpaper64.exe": False})
     state, ev = appmod._MonitorState(), threading.Event()
     mon._tick(state, ev)
     clock.t += 6
@@ -418,7 +418,7 @@ def test_mirror_filter_stays_on_while_ambient_fades_out(appmod, make_config):
     assert not state.ambient_triggered and app.player.audible
 
     apps.clear()
-    apps.add("signalrgb.exe")                             # still mirroring the fade-out
+    apps.add("wallpaper64.exe")                             # still mirroring the fade-out
     clock.t += 0.5
     mon._tick(state, ev)
     assert state.silence_start is not None                # ignored
@@ -466,7 +466,7 @@ def test_paused_sound_cannot_be_mirrored(appmod, make_config):
     app, mon = make_monitor(appmod, make_config, lambda ex: _playing(appmod, apps),
                             clock=clock, silence_seconds=5, duck_percent=50)
     app.player = AudiblePlayer()
-    app.mirror_fix = FlexFix({"signalrgb.exe": False})
+    app.mirror_fix = FlexFix({"wallpaper64.exe": False})
     state, ev = appmod._MonitorState(), threading.Event()
     mon._tick(state, ev)
     clock.t += 6
@@ -474,7 +474,7 @@ def test_paused_sound_cannot_be_mirrored(appmod, make_config):
     app.player.audible = False             # the user pauses it
     app.player.paused = True
     clock.t += 5
-    apps.add("signalrgb.exe")
+    apps.add("wallpaper64.exe")
     mon._tick(state, ev)
     assert app.mirror_fix.asked == [], "nothing to mirror while paused"
     assert state.ducked

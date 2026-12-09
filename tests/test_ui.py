@@ -59,8 +59,8 @@ def test_invalid_value_on_close_is_reverted(appmod, root, cfg_path, fast_timing)
     a.silence_var.set("abc")
     a._on_window_close()
     assert root.state() == "withdrawn"
-    assert a.silence_var.get() == "30"          # back to the value in use
-    assert a.config["silence_seconds"] == 30
+    assert a.silence_var.get() == "15"          # back to the value in use (the default)
+    assert a.config["silence_seconds"] == 15
     assert not cfg_path.exists()
     a.monitor.stop(wait=True)
 

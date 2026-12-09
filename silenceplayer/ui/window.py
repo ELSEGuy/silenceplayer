@@ -67,7 +67,7 @@ class App:
     WINDOW_W, WINDOW_H = 520, 760   # height: re-measured at startup (_measure_height)
     BOTTOM_MARGIN = 14             # space under the last card
     VOLUME_STEP = 5                # the volume slider moves 5, 10, 15 … 100
-    VOLUME_LOWEST = 5              # muting makes no sense for the ambient sound
+    VOLUME_LOWEST = 10             # quieter than this isn't worth playing
     DUCK_STEP = 10                 # the duck slider: 0 (stop), 10 … 90, 100 (keep playing)
     UI_POLL_MS = 50
 
@@ -1330,8 +1330,8 @@ class App:
 
         tk.Label(card,
                  text="Some apps listen to your PC's sound and show a fake level in\n"
-                      "the Windows mixer (Discord while streaming, SignalRGB,\n"
-                      "Wallpaper Engine). For the apps below, Silence Player checks\n"
+                      "the Windows mixer (Discord while streaming, OBS, Wallpaper\n"
+                      "Engine). For the apps below, Silence Player checks\n"
                       "whether they really make sound, and ignores them when\n"
                       "they're only reacting to your ambient sound.",
                  bg=CARD, fg=DIM, font=("Segoe UI", 9),

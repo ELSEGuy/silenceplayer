@@ -358,7 +358,9 @@ def fast_timing(monkeypatch):
 def make_config():
     def make(**overrides):
         cfg = dict(app_module.DEFAULT_CONFIG)
-        cfg["excluded_apps"] = []
+        # A fixed baseline for the logic tests, independent of the defaults a
+        # fresh install gets (test_config checks those).
+        cfg.update(excluded_apps=[], silence_seconds=30, max_volume=80, duck_percent=0)
         cfg.update(overrides)
         return cfg
     return make

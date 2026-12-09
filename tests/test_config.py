@@ -48,7 +48,7 @@ def test_sanitize_replaces_invalid_values(appmod):
     assert cfg["duck_percent"] == d["duck_percent"]
     assert cfg["mode"] == d["mode"]
     assert cfg["fade_enabled"] == d["fade_enabled"]
-    assert cfg["excluded_apps"] == []
+    assert cfg["excluded_apps"] == d["excluded_apps"]
     assert cfg["future_setting"] == 42            # unknown keys survive
     assert len(problems) == 6
 
@@ -70,7 +70,29 @@ def test_sanitize_accepts_v13_beta_config(appmod):
 
 def test_sanitize_fills_missing_keys(appmod):
     cfg, problems = appmod.sanitize_config({"mp3_path": "x.mp3"})
-    assert cfg["silence_seconds"] == 30 and problems == []
+    assert cfg["silence_seconds"] == 15 and problems == []
+
+
+def test_fresh_install_defaults(appmod):
+    """1.4.2: Volume 50%, Silence Timeout 15 s, Duck 60%, and SignalRGB, iCUE
+    and FluentFlyout excluded instead of on the Mirroring Fix list."""
+    cfg, _ = appmod.sanitize_config({})
+    assert (cfg["max_volume"], cfg["silence_seconds"], cfg["duck_percent"]) == (50, 15, 60)
+    trio = {"fluentflyout.exe", "icue.exe", "signalrgb.exe"}
+    assert set(cfg["excluded_apps"]) == trio
+    assert not trio & {a["name"] for a in cfg["mirror_apps"]}
+    assert "discord.exe" in appmod.enabled_mirror_apps(cfg)
+
+
+def test_upgrading_keeps_its_own_lists(appmod):
+    """Someone with saved settings keeps their exclusions and Mirroring Fix list."""
+    saved = {"excluded_apps": ["spotify.exe"], "mirror_defaults_version": 3,
+             "mirror_apps": [{"name": "signalrgb.exe", "enabled": True},
+                             {"name": "discord.exe", "enabled": True}]}
+    cfg, problems = appmod.sanitize_config(saved)
+    assert problems == []
+    assert cfg["excluded_apps"] == ["spotify.exe"]
+    assert [a["name"] for a in cfg["mirror_apps"]] == ["signalrgb.exe", "discord.exe"]
 
 
 # ── persistence ──────────────────────────────────────────────────────────────
@@ -108,7 +130,7 @@ def test_corrupt_config_is_backed_up(appmod, tmp_path):
     path = tmp_path / "config.json"
     path.write_text("{not json", encoding="utf-8")
     cfg, notice = appmod.load_config(str(path))
-    assert cfg["silence_seconds"] == 30
+    assert cfg["silence_seconds"] == appmod.DEFAULT_CONFIG["silence_seconds"]
     assert notice and "reset" in notice
     backups = [p for p in os.listdir(tmp_path) if p.startswith("config.json.corrupt-")]
     assert len(backups) == 1
@@ -123,7 +145,7 @@ def test_missing_config_gives_defaults(appmod, tmp_path):
 def test_runtime_settings_never_raise(appmod):
     s = appmod.runtime_settings({"silence_seconds": "abc", "max_volume": None,
                                  "duck_percent": float("nan"), "excluded_apps": 5})
-    assert s.silence_secs == 30 and s.max_vol == 80 and s.duck_percent == 0
+    assert (s.silence_secs, s.max_vol, s.duck_percent) == (15, 50, 60)   # the defaults
     assert s.excluded == []
 
 
@@ -247,7 +269,7 @@ def test_setup_logging_survives_unwritable_dir(appmod, monkeypatch, tmp_path):
 def test_mirror_fix_defaults_on_with_known_apps(appmod):
     cfg, _ = appmod.sanitize_config({})
     assert cfg["mirror_fix_enabled"] is True
-    assert appmod.enabled_mirror_apps(cfg) >= {"discord.exe", "signalrgb.exe",
+    assert appmod.enabled_mirror_apps(cfg) >= {"discord.exe",
                                                "wallpaper64.exe", "wallpaper32.exe",
                                                "obs64.exe", "streamlabs desktop.exe",
                                                "medal.exe"}
@@ -259,7 +281,7 @@ def test_mirror_fix_defaults_on_with_known_apps(appmod):
 def test_beta_config_gets_mirror_fix(appmod):
     cfg, problems = appmod.sanitize_config({"mp3_path": "a.mp3", "discord_mirror_fix": False})
     assert problems == []
-    assert cfg["mirror_fix_enabled"] is True and "signalrgb.exe" in appmod.enabled_mirror_apps(cfg)
+    assert cfg["mirror_fix_enabled"] is True and "discord.exe" in appmod.enabled_mirror_apps(cfg)
 
 
 def test_mirror_apps_normalized(appmod):
