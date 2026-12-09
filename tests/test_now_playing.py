@@ -64,7 +64,7 @@ def test_other_audio_playing(appmod, cfg):
 
 def test_monitoring_off(appmod, cfg):
     np = describe(appmod, cfg, "playing", monitoring=False)
-    assert (np.badge, np.kind, np.detail) == ("Off", "off", "Monitoring is off")
+    assert (np.badge, np.kind, np.detail) == ("Off", "off", "")   # the status bar says it
 
 
 def test_no_file_chosen(appmod, make_config):
