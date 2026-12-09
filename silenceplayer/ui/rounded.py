@@ -13,8 +13,10 @@ tightens gradually (three cubic Bezier curves per corner), so there is no
 visible point where the edge turns into a curve.
 https://www.paintcodeapp.com/news/code-for-ios-7-rounded-rectangles
 
-Pills (slider tracks, the progress bar, knobs) are true capsules with
-semicircle ends, as Apple draws capsules.
+Every corner in the app has the same radius (RADIUS). A shape too short for
+it (most buttons, fields, tabs, the badge) becomes a capsule instead: a pill
+with semicircle ends, as Apple draws capsules. Slider tracks, the progress
+bar and knobs are always capsules.
 """
 from __future__ import annotations
 
@@ -29,10 +31,9 @@ from . import theme
 SUPERSAMPLE = 4
 EXTENT = 1.52866483          # how far each corner reaches along the edges, x radius
 
-# One radius scale for the whole app (pixels), so every corner matches.
-RADIUS_CARD = 14             # cards and banners
-RADIUS_CONTROL = 8           # buttons, tabs, toggles, fields, lists
-RADIUS_SMALL = 5             # the small status badge
+# The one corner radius of the whole app (pixels): every corner is the same.
+# A shape too short for it becomes a capsule (see fits_radius).
+RADIUS = 14
 
 # Top-left corner (the corner itself at 0,0; unit radius), from the left edge
 # to the top edge. "C" = cubic Bezier (control 1, control 2, end), "L" = line.
@@ -70,11 +71,20 @@ def max_radius(w, h):
     return min(w, h) / 2 / EXTENT
 
 
+def fits_radius(w, h, radius=RADIUS):
+    """True if a w x h shape is big enough for corners of this radius."""
+    return radius <= max_radius(w, h)
+
+
 def continuous_rect(w, h, radius):
-    """Outline of a w x h rectangle with continuous corners, clockwise."""
-    r = max(0.0, min(float(radius), max_radius(w, h)))
+    """Outline of a w x h rectangle with continuous corners, clockwise. If the
+    radius doesn't fit, a capsule: corners are never made smaller than asked,
+    so every corner in the app stays the same size."""
+    r = max(0.0, float(radius))
     if r <= 0:
         return [(0, 0), (w, 0), (w, h), (0, h)]
+    if not fits_radius(w, h, r):
+        return capsule(w, h)
     tl = [(x * r, y * r) for x, y in _unit_corner()]       # left edge → top edge
     tr = [(w - x, y) for x, y in reversed(tl)]             # top edge → right edge
     br = [(w - x, h - y) for x, y in tl]                   # right edge → bottom edge
@@ -173,25 +183,83 @@ def corner_photo(widget, radius, fill, outer, corner):
     return img
 
 
-def round_corners(frame, radius=RADIUS_CARD, outer=None):
-    """Give a tk.Frame continuous corners. Four small corner pieces are placed
-    in its corners, under its other children (which are inset by padding), so
-    the frame keeps working like any frame and can be any size."""
+def capsule_end_photo(widget, height, fill, outer, side):
+    """The rounded left ('w') or right ('e') end of a capsule this tall."""
+    root, cache = _cache(widget)
+    fill, outer = tk_colour(widget, fill), tk_colour(widget, outer)
+    key = ("capsule_end", height, fill, outer, side)
+    img = cache.get(key)
+    if img is None:
+        h = max(1, int(height))
+        end = math.ceil(h / 2)
+        width = 2 * h + 2
+        full = shape_image(width, h, fill, outer, kind="capsule")
+        box = (0, 0, end, h) if side == "w" else (width - end, 0, width, h)
+        img = cache[key] = ImageTk.PhotoImage(full.crop(box), master=root)
+    return img
+
+
+def round_corners(frame, radius=RADIUS, outer=None):
+    """Give a tk.Frame continuous corners. Small pieces are placed in its
+    corners, under its other children (which are inset by padding), so the
+    frame keeps working like any frame and can be any size. If the frame is
+    too short for the radius, two capsule ends make it a pill instead (redone
+    whenever its size changes)."""
     fill = frame.cget("bg")
     outer = outer or frame.master.cget("bg")
-    pieces = []
-    for corner, relx, rely in (("nw", 0, 0), ("ne", 1, 0), ("sw", 0, 1), ("se", 1, 1)):
-        img = corner_photo(frame, radius, fill, outer, corner)
-        piece = tk.Label(frame, image=img, bd=0, highlightthickness=0, padx=0, pady=0, bg=fill)
-        piece.image = img
-        piece.place(relx=relx, rely=rely, anchor=corner, bordermode="outside")
+
+    def make_piece():
+        piece = tk.Label(frame, bd=0, highlightthickness=0, padx=0, pady=0, bg=fill)
         piece.lower()
-        pieces.append(piece)
-    frame.round_corner_pieces = pieces
+        return piece
+
+    corners = {c: make_piece() for c in ("nw", "ne", "sw", "se")}
+    ends = {s: make_piece() for s in ("w", "e")}
+    shown = {"mode": None}
+
+    def show_corners():
+        if shown["mode"] == "corners":
+            return
+        shown["mode"] = "corners"
+        for piece in ends.values():
+            piece.place_forget()
+        for corner, relx, rely in (("nw", 0, 0), ("ne", 1, 0), ("sw", 0, 1), ("se", 1, 1)):
+            img = corner_photo(frame, radius, fill, outer, corner)
+            piece = corners[corner]
+            piece.configure(image=img)
+            piece.image = img
+            piece.place(relx=relx, rely=rely, anchor=corner, bordermode="outside")
+            piece.lower()
+
+    def show_ends(height):
+        if shown["mode"] == ("ends", height):
+            return
+        shown["mode"] = ("ends", height)
+        for piece in corners.values():
+            piece.place_forget()
+        for side, relx in (("w", 0), ("e", 1)):
+            img = capsule_end_photo(frame, height, fill, outer, side)
+            piece = ends[side]
+            piece.configure(image=img)
+            piece.image = img
+            piece.place(relx=relx, rely=0.5, anchor=side, bordermode="outside")
+            piece.lower()
+
+    def on_configure(event):
+        w, h = event.width, event.height
+        if w > 1 and h > 1 and h <= w and not fits_radius(w, h, radius):
+            show_ends(h)
+        else:
+            show_corners()
+
+    show_corners()
+    frame.bind("<Configure>", on_configure, add="+")
+    frame.round_corner_pieces = [corners[c] for c in ("nw", "ne", "sw", "se")]
+    frame.round_end_pieces = [ends["w"], ends["e"]]
     return frame
 
 
-def round_box(parent, fill, radius=RADIUS_CONTROL, padx=6, pady=6):
+def round_box(parent, fill, radius=RADIUS, padx=10, pady=6):
     """A rounded box to put an Entry or a list in (give those bd=0)."""
     box = tk.Frame(parent, bg=fill, padx=padx, pady=pady)
     round_corners(box, radius, outer=parent.cget("bg"))
@@ -241,7 +309,7 @@ class RoundButton(tk.Label):
 
     def __init__(self, master, text="", command=None, bg=theme.CONTROL, fg=theme.TEXT,
                  font=("Segoe UI", 10, "bold"), padx=8, pady=5, width=0,
-                 radius=RADIUS_CONTROL, activebackground=None, disabledforeground=theme.DISABLED,
+                 radius=RADIUS, activebackground=None, disabledforeground=theme.DISABLED,
                  state="normal", cursor=None, border=None, **kw):
         for key in list(kw):
             if key in self._IGNORED:
@@ -592,7 +660,7 @@ class RoundList(tk.Canvas):
             selected = i == self._selected
             if selected:
                 img = photo(self, width - 2 * self._inset, self._row_h, self._sel_bg, self._bg,
-                            RADIUS_CONTROL - 2)
+                            RADIUS)
                 self._sel_image = img
                 self.create_image(self._inset, y, anchor="nw", image=img)
             self.create_text(self._inset + 8, y + self._row_h / 2, anchor="w",
@@ -916,7 +984,7 @@ class SegmentedControl(tk.Canvas):
 
     def _draw(self):
         self.delete("all")
-        track = photo(self, self._total, self._h, self._track, self._bg, RADIUS_CONTROL)
+        track = photo(self, self._total, self._h, self._track, self._bg, RADIUS)
         images = [track]
         self.create_image(0, 0, anchor="nw", image=track)
         x = self._inset
@@ -926,7 +994,7 @@ class SegmentedControl(tk.Canvas):
             disabled = value in self._disabled
             if selected or (value == self._hover and not disabled):
                 fill = colour if selected else hover_colour(self._track)
-                pill = photo(self, w, inner_h, fill, None, RADIUS_CONTROL - 2)
+                pill = photo(self, w, inner_h, fill, None, RADIUS)
                 images.append(pill)
                 self.create_image(x, self._inset, anchor="nw", image=pill)
             if selected:

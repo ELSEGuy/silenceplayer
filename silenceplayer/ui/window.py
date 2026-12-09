@@ -37,9 +37,7 @@ from ..sources import display_name, validate_ambient_source
 from ..startup import StartupEntry
 from ..ui import theme
 from ..ui.rounded import (
-    RADIUS_CARD,
-    RADIUS_CONTROL,
-    RADIUS_SMALL,
+    RADIUS,
     RoundButton,
     RoundList,
     RoundScrollbar,
@@ -640,7 +638,7 @@ class App:
 
         # "A new version is available" (hidden until needed).
         self.update_row = tk.Frame(status_frame, bg=theme.CARD, padx=12, pady=8)
-        round_corners(self.update_row, RADIUS_CARD)
+        round_corners(self.update_row)
         self.update_label = tk.Label(self.update_row, bg=theme.CARD, fg=FG,
                                      font=("Segoe UI", 9), wraplength=470, justify="left")
         self.update_label.pack(anchor="w")
@@ -659,7 +657,7 @@ class App:
 
         # One-click fix for an app that seems to mirror our sound (hidden until needed).
         self.suggest_row = tk.Frame(status_frame, bg=theme.CARD, padx=12, pady=8)
-        round_corners(self.suggest_row, RADIUS_CARD)
+        round_corners(self.suggest_row)
         self.suggest_label = tk.Label(self.suggest_row, bg=theme.CARD, fg=FG,
                                       font=("Segoe UI", 9), wraplength=470, justify="left")
         self.suggest_label.pack(anchor="w")
@@ -883,7 +881,7 @@ class App:
         tk.Label(head, text="Now playing", bg=CARD, fg=FG,
                  font=("Segoe UI", 10, "bold")).pack(side="left")
         self.np_badge = RoundButton(head, text="Off", font=("Segoe UI", 8, "bold"), padx=8,
-                                    pady=1, border=0, radius=RADIUS_SMALL)
+                                    pady=1, border=0, radius=RADIUS)
         self.np_badge.pack(side="right")
         self.np_title_var = tk.StringVar(value="")
         self.np_title = MarqueeLabel(card, self.np_title_var, width_chars=48, bg=CARD, fg=FG,
@@ -1103,7 +1101,7 @@ class App:
     def _path_field(self, parent, var, on_click, bg, fg, width_chars=22):
         """File/folder name (scrolls if too long); click to choose, hover for the full path."""
         field = MarqueeLabel(parent, var, width_chars=width_chars, bg=bg, fg=fg,
-                             on_click=on_click, radius=RADIUS_CONTROL)
+                             on_click=on_click, radius=RADIUS)
         field.bind("<Enter>", lambda e: self._show_path_tip(field), add="+")
         field.bind("<Leave>", lambda e: self._hide_path_tip(), add="+")
         return field
@@ -1149,7 +1147,7 @@ class App:
         tk.Label(card, text="Sound from these apps will be ignored by Silence Player.",
                  bg=CARD, fg=DIM, font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 8))
 
-        list_frame = round_box(card, BTN_BG, padx=4, pady=4)
+        list_frame = round_box(card, BTN_BG, padx=6, pady=6)
         list_frame.pack(fill="both", expand=True)
 
         scrollbar = RoundScrollbar(list_frame)
@@ -1339,7 +1337,7 @@ class App:
                  bg=CARD, fg=DIM, font=("Segoe UI", 9),
                  justify="left").pack(anchor="w", pady=(6, 6))
 
-        list_frame = round_box(card, BTN_BG, padx=4, pady=4)
+        list_frame = round_box(card, BTN_BG, padx=6, pady=6)
         list_frame.pack(fill="x")
         scrollbar = RoundScrollbar(list_frame)
         scrollbar.pack(side="right", fill="y", pady=4)
