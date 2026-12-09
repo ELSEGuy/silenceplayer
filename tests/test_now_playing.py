@@ -501,3 +501,54 @@ def test_browse_switches_the_playing_file_in_single_mode(appmod, root, cfg_path,
     a._browse_mp3()
     assert switched == ["C:/Music/waves.opus"]
     a.monitor.stop(wait=True)
+
+
+def test_play_now_button_and_tray_item(appmod, root, cfg_path, tmp_path, fast_timing):
+    """Play Now: only while monitoring is on and the ambient sound isn't playing."""
+    import json
+    song = tmp_path / "rain.mp3"
+    song.write_bytes(b"")
+    cfg_path.write_text(json.dumps({"mp3_path": str(song), "silence_seconds": 600}))
+    a = make_app(appmod, root)
+    a._show_window()
+    asked = []
+    a.monitor.play_now = lambda: asked.append(True) or True
+
+    def tray_texts():
+        a._open_tray_menu(at=(100, 100))
+        pump(root, 0.05)
+        texts = [l.cget("text") for l in _labels(a._tray_menu.win)]
+        a._tray_menu.close()
+        return texts
+
+    assert a.monitoring                      # a playable file starts monitoring
+    pump(root, 0.6)
+    assert a._now.kind == "waiting"
+    assert a.play_now_btn.winfo_manager() == "pack"
+    btns = [w for w in a.start_btn.master.pack_slaves()]
+    assert btns.index(a.play_now_btn) == btns.index(a.start_btn) - 1   # left of it
+    texts = tray_texts()
+    assert texts.index("Play Now") == texts.index("Stop Monitoring") - 1  # above it
+
+    a.play_now_btn.invoke()
+    assert asked == [True]
+
+    a.monitor.info = appmod.MonitorInfo("playing")          # it plays: no Play Now
+    a.player.track_info = lambda: appmod.TrackInfo(str(song), 1, 2)
+    pump(root, 0.6)
+    assert not a.play_now_btn.winfo_manager()
+    assert "Play Now" not in tray_texts()
+
+    a.player.track_info = lambda: None                      # stopped by another app
+    a.monitor.info = appmod.MonitorInfo("audio", apps=("spotify.exe",))
+    pump(root, 0.6)
+    assert a.play_now_btn.winfo_manager() == "pack"
+
+    a._toggle_monitoring()                                  # monitoring off: hidden
+    pump(root, 0.1)
+    assert not a.play_now_btn.winfo_manager()
+    assert "Play Now" not in tray_texts()
+    a._play_now()
+    assert asked == [True]
+    a.player.stop(wait=True, timeout=3)
+    a.monitor.stop(wait=True)

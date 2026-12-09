@@ -511,6 +511,8 @@ class App:
                                   if self._update_info is not None else "Download update"),
                     self._tray_update,
                     visible=lambda item: self._update_info is not None),
+                pystray.MenuItem("Play Now", self._tray_play_now,
+                                 visible=lambda item: self._play_now_available()),
                 pystray.MenuItem(
                     lambda item: "Stop Monitoring" if self.monitoring else "Start Monitoring",
                     self._tray_toggle),
@@ -548,6 +550,8 @@ class App:
             items.append(("Resume" if now.kind == "paused" else "Pause", self._np_toggle_pause))
         if self._update_info is not None:
             items.append((f"Download v{self._update_info.version}", self._open_update))
+        if self._play_now_available(now):
+            items.append(("Play Now", self._play_now))
         items.append(("Stop Monitoring" if self.monitoring else "Start Monitoring",
                       self._toggle_monitoring))
         items += [None, ("Quit", self._quit)]
@@ -555,6 +559,9 @@ class App:
 
     def _tray_update(self, icon=None, item=None):
         self.call_in_ui(self._open_update)
+
+    def _tray_play_now(self, icon=None, item=None):
+        self.call_in_ui(self._play_now)
 
     def _tray_toggle(self, icon=None, item=None):
         self.call_in_ui(self._toggle_monitoring)
@@ -932,6 +939,9 @@ class App:
 
         btn_frame = tk.Frame(parent, bg=BG)
         btn_frame.pack(pady=6)
+        # Play Now: shown while monitoring waits (or the sound was stopped), see
+        # _refresh_play_now.
+        self.play_now_btn = button(btn_frame, "Play Now", self._play_now, color=ACC)
         self.start_btn = button(btn_frame, "Start Monitoring", self._toggle_monitoring, color=theme.ACTIVE)
         self.start_btn.pack(side="left", padx=6)
         button(btn_frame, "Save Settings", self._save_settings, color=theme.WARNING).pack(side="left", padx=6)
@@ -1110,6 +1120,7 @@ class App:
         if self._np_drag is None:
             self.np_detail.config(text=now.detail)
         self._draw_np_bar()
+        self._refresh_play_now()
         if self._tray_menu is not None and self._tray_menu.is_open:
             self._tray_menu.update_header(now.menu_head, now.menu_line, now.kind)
         tray = self.tray
@@ -1629,6 +1640,28 @@ class App:
 
     # ── monitoring ──
 
+    def _play_now_available(self, now=None):
+        """Play Now is offered while monitoring is on and the ambient sound
+        isn't playing: waiting for silence, or stopped because another app
+        started playing."""
+        now = now if now is not None else self._now
+        return bool(self.monitoring and now is not None and now.kind == "waiting")
+
+    def _refresh_play_now(self):
+        btn = self.play_now_btn
+        shown = bool(btn.winfo_manager())
+        if self._play_now_available() and not shown:
+            btn.pack(side="left", padx=6, before=self.start_btn)
+        elif not self._play_now_available() and shown:
+            btn.pack_forget()
+
+    def _play_now(self):
+        if not self._play_now_available():
+            return
+        if self.monitor.play_now():
+            log.info("Play Now clicked")
+            self.set_status("Starting the ambient sound...")
+
     def _set_monitoring_ui(self, on):
         if self._hint_after is not None:
             self._end_hint()
@@ -1639,6 +1672,8 @@ class App:
         self.playlist_browse_btn.config(state="disabled" if on else "normal",
                                         cursor="arrow" if on else "hand2")
         self._style_mode_buttons()
+        self._refresh_now_playing_once()        # Play Now and the card follow at once
+        self._refresh_play_now()
         self._refresh_tray_menu()
 
     def _start_monitoring(self):

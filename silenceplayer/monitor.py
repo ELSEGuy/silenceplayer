@@ -30,6 +30,7 @@ class _MonitorState:
         self.ambient_started_at = 0.0
         self.ambient_audible_at = float("-inf")    # last time our own sound could be heard
         self.mirror_note       = (frozenset(), frozenset())   # what we last logged
+        self.play_now_apps     = frozenset()   # apps already playing when Play Now was used
 
 
 class MonitorInfo(NamedTuple):
@@ -62,6 +63,7 @@ class AudioMonitor:
         self._stop_event = None
         self._get_playing_apps = playing_apps_source or get_playing_apps
         self._clock = clock
+        self._play_now = threading.Event()
         self.info = MonitorInfo("starting")
 
     @property
@@ -100,6 +102,16 @@ class AudioMonitor:
             if thread.is_alive():
                 log.warning("Monitor worker did not exit within %.1fs", timeout)
 
+    def play_now(self):
+        """Play Now: start the ambient sound at the next check (within
+        POLL_INTERVAL) instead of waiting for the silence timeout. Does
+        nothing unless monitoring is on and the ambient sound isn't playing.
+        Returns True if the request was taken."""
+        if not self.running:
+            return False
+        self._play_now.set()
+        return True
+
     def _stop_from_worker(self, stop_event, reason):
         """A worker decided to stop itself (e.g. playback finished)."""
         with self._lock:
@@ -117,6 +129,7 @@ class AudioMonitor:
         if stop_event.is_set():
             return
         log.info("Monitoring started")
+        self._play_now.clear()          # a request made before this start is stale
         self.info = MonitorInfo("starting")
         state = _MonitorState()
         self.app.set_status("Monitoring... waiting for silence.")
@@ -175,21 +188,28 @@ class AudioMonitor:
         probably reacting to it. Tell the UI so it can offer a one-click fix."""
         if now - s.ambient_started_at > settings.fade_secs + 2.0 + MIRROR_SUSPECT_SECONDS:
             return
-        suspects = sorted(n for n in current_apps if n not in settings.mirror_apps)
+        suspects = sorted(n for n in current_apps
+                          if n not in settings.mirror_apps and n not in s.play_now_apps)
         if suspects:
             log.info("Audio from %s started right after ambient; may be mirroring",
                      ", ".join(suspects))
             self.app.on_suspected_mirror(suspects)
 
-    def _start_ambient(self, s, settings, now, stop_event):
+    def _start_ambient(self, s, settings, now, stop_event, already_playing=frozenset()):
         app, player = self.app, self.app.player
         if app.play_ambient():
             self.info = MonitorInfo("playing")
             s.ambient_triggered = True
             s.ambient_started_at = now
-            s.cooldown_until = now + settings.fade_secs + 2.0
             s.ducked = False
             s.unduck_start = None
+            s.play_now_apps = frozenset(already_playing)
+            if already_playing:
+                # Play Now while another app plays: the usual rules apply at
+                # the next check (duck, or stop with 0%), no start cooldown.
+                s.cooldown_until = now
+            else:
+                s.cooldown_until = now + settings.fade_secs + 2.0
         else:
             s.silence_start = None
             reason = player.last_error or "Could not start ambient sound — monitoring stopped."
@@ -213,6 +233,16 @@ class AudioMonitor:
         self._log_mirror_decision(s, raw_apps, current_apps, settings, can_mirror)
         names = ", ".join(sorted(current_apps))
         apps = tuple(sorted(current_apps))
+
+        if self._play_now.is_set():
+            self._play_now.clear()
+            if not s.ambient_triggered:
+                log.info("Play Now: starting ambient%s",
+                         f" while {names} is playing" if names else "")
+                self._start_ambient(s, settings, now, stop_event, frozenset(current_apps))
+                if s.ambient_triggered:
+                    app.set_status("Playing ambient sound...")
+                return
 
         if s.ambient_triggered:
             if now < s.cooldown_until:
