@@ -12,6 +12,14 @@
   while playing.
 
 ### Changed
+- **Smoother fades.** Every fade now follows an S-curve in loudness (dB): the
+  sound creeps in and fades away with no jump at the start and no audible
+  landing at the end, updated 50 times a second. Each situation has its own
+  length: the ambient sound fades in over 4 s, stops over 1 s when another
+  app starts playing, ducks in 1 s and comes back up over 3 s; pause takes
+  0.2 s and resume 0.1 s.
+- **Seeking dips out and back in** (0.15 s / 0.1 s) instead of cutting from
+  one spot to the other.
 - **New defaults** for a fresh install: Volume 50%, Silence Timeout 15 s,
   Duck to 60%. FluentFlyout, iCUE and SignalRGB are excluded apps from the
   start instead of being on the Mirroring Fix list. Saved settings are kept.

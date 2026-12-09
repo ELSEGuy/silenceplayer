@@ -332,7 +332,7 @@ class Settings(NamedTuple):
     mirror_apps: frozenset
 
 
-FADE_SECONDS    = 2.0
+FADE_SECONDS    = 4.0      # fade-in when the ambient sound starts (the Fade setting)
 
 
 NO_FADE_SECONDS = 0.01

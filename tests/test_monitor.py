@@ -274,7 +274,7 @@ def test_mirroring_app_is_ignored(appmod, make_config):
     app, mon = make_monitor(appmod, make_config, lambda ex: set(apps), clock=clock)
     app.mirror_fix = FakeFix({"wallpaper64.exe": False})
     state, ev = _start_ambient(appmod, mon, app, clock, apps)
-    clock.t += 5
+    clock.t += appmod.FADE_SECONDS + 3       # past the start cooldown (fade-in + 2 s)
     apps.add("wallpaper64.exe")            # reacts to our ambient sound
     mon._tick(state, ev)
     assert app.player.stops == 0 and state.ambient_triggered
@@ -286,7 +286,7 @@ def test_unlisted_app_reacting_to_ambient_is_suggested(appmod, make_config):
     app, mon = make_monitor(appmod, make_config, lambda ex: set(apps), clock=clock)
     app.mirror_fix = FakeFix({})
     state, ev = _start_ambient(appmod, mon, app, clock, apps)
-    clock.t += 5
+    clock.t += appmod.FADE_SECONDS + 3       # past the start cooldown (fade-in + 2 s)
     apps.add("audioviz.exe")
     mon._tick(state, ev)
     assert app.player.stops == 1
@@ -412,7 +412,7 @@ def test_mirror_filter_stays_on_while_ambient_fades_out(appmod, make_config):
     mon._tick(state, ev)
     clock.t += 6
     mon._tick(state, ev)                                  # ambient starts
-    clock.t += 5
+    clock.t += appmod.FADE_SECONDS + 3       # past the start cooldown (fade-in + 2 s)
     apps.add("spotify.exe")
     mon._tick(state, ev)                                  # stops → fading out
     assert not state.ambient_triggered and app.player.audible
@@ -473,7 +473,7 @@ def test_paused_sound_cannot_be_mirrored(appmod, make_config):
     mon._tick(state, ev)                   # ambient starts
     app.player.audible = False             # the user pauses it
     app.player.paused = True
-    clock.t += 5
+    clock.t += appmod.FADE_SECONDS + 3       # past the start cooldown (fade-in + 2 s)
     apps.add("wallpaper64.exe")
     mon._tick(state, ev)
     assert app.mirror_fix.asked == [], "nothing to mirror while paused"

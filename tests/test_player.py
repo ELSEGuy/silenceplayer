@@ -553,12 +553,124 @@ def test_seek_is_clamped_to_the_track(player_factory, make_config, audio_files,
                                       fast_timing):
     c, player, mp = _playing_single(player_factory, make_config, audio_files)
     assert player.seek(42.5)
-    assert mp.position_ms == 42_500
+    assert wait_until(lambda: mp.position_ms == 42_500)
     player.seek(-30)
-    assert mp.position_ms == 0
+    assert wait_until(lambda: mp.position_ms == 0)
     player.seek(10_000)                   # past the end of the 600 s track
-    assert mp.position_ms == 600_000 - 500
+    assert wait_until(lambda: mp.position_ms == 600_000 - 500)
     player.stop(wait=True, timeout=3)
+
+
+def test_seek_dips_out_jumps_in_silence_and_comes_back(player_factory, make_config,
+                                                       audio_files, fast_timing):
+    """Like Spotify: no hard cut from one spot to another."""
+    c, player, mp = _playing_single(player_factory, make_config, audio_files, max_volume=80)
+    assert wait_until(lambda: mp.volume == 80)
+    at_jump = []
+    real_set_time = mp.set_time
+    mp.set_time = lambda ms: (at_jump.append(mp.volume), real_set_time(ms))
+    mp.volumes.clear()
+    assert player.seek(120)
+    assert wait_until(lambda: mp.position_ms == 120_000)
+    assert at_jump == [0], "the jump happens while silent"
+    assert wait_until(lambda: mp.volume == 80)
+    low = mp.volumes.index(0)
+    assert all(a >= b for a, b in zip(mp.volumes[:low], mp.volumes[1:low + 1], strict=True))
+    assert all(a <= b for a, b in zip(mp.volumes[low:], mp.volumes[low + 1:], strict=False))
+    # quick seeks in a row: the last one wins and the sound comes back
+    for secs in (10, 20, 30):
+        player.seek(secs)
+    assert wait_until(lambda: mp.position_ms == 30_000 and mp.volume == 80)
+    player.pause()                        # paused: jumps straight away, stays silent
+    assert wait_until(lambda: ("pause", True) in mp.events)
+    player.seek(5)
+    assert mp.position_ms == 5_000 and mp.volume == 0
+    player.stop(wait=True, timeout=3)
+
+
+# ── fade curve ───────────────────────────────────────────────────────────────
+
+def test_fade_curve_is_an_s_curve_in_decibels(appmod):
+    import math
+    f = appmod.fade_volume
+    db = appmod.volume_to_db
+    assert f(0, 80, 0) == 0 and f(0, 80, 1) == 80 and f(80, 0, 1) == 0
+    assert f(50, 50, 0.5) == 50
+    # halfway in time is halfway in dB (not in volume)
+    assert db(f(80, 20, 0.5)) == pytest.approx((db(80) + db(20)) / 2)
+    # from silence: starts 60 dB under the target
+    assert db(f(0, 80, 1e-9)) == pytest.approx(db(80) - appmod.FADE_RANGE_DB, abs=1e-6)
+    assert db(f(80, 0, 0.999999)) == pytest.approx(db(80) - appmod.FADE_RANGE_DB, abs=1e-3)
+    # S shape: gentle at both ends, fastest in the middle (dB per step)
+    xs = [i / 200 for i in range(201)]
+    g = [db(f(10, 100, x)) for x in xs]
+    steps = [b - a for a, b in zip(g, g[1:], strict=False)]
+    assert all(s > 0 for s in steps)
+    assert steps[0] < steps[100] / 50 and steps[-1] < steps[100] / 50
+    assert max(steps) == pytest.approx(steps[99], rel=0.05)
+    # volume <-> dB follows the Windows/VLC mapping: amplitude = (volume/100)^3
+    assert db(50) == pytest.approx(20 * math.log10(0.5 ** 3))
+    assert appmod.db_to_volume(db(37.0)) == pytest.approx(37.0)
+
+
+def test_ramp_is_smooth_and_keeps_its_length(player_factory, make_config, audio_files,
+                                            fast_timing):
+    import time as _time
+    c, player, mp = _playing_single(player_factory, make_config, audio_files, max_volume=80)
+    assert wait_until(lambda: mp.volume == 80)
+    gen = player._new_ramp()
+    t0 = _time.monotonic()
+    calls = []
+    real = player._set_volume
+    player._set_volume = lambda v: (calls.append(v), real(v))
+    assert player._ramp(gen, 20, 0.4)
+    took = _time.monotonic() - t0
+    assert len(calls) == round(0.4 / player.STEP_SECONDS)      # 50 updates a second
+    assert calls[-1] == 20 and 0.33 <= took <= 0.6
+    assert all(isinstance(v, float) for v in calls)              # not whole percents
+    player._set_volume = real
+    player.stop(wait=True, timeout=3)
+
+
+def test_each_situation_has_its_own_fade_length(player_factory, make_config, audio_files,
+                                               fast_timing, monkeypatch, appmod):
+    """Start 4 s (the Fade setting), stop 1 s, duck 1 s down / 3 s up, next
+    playlist song 2 s; with Fade off only the duck still fades."""
+    P = appmod.AmbientPlayer
+    assert (P.STOP_FADE_SECONDS, P.UNDUCK_SECONDS, P.TRACK_FADE_SECONDS) == (1.0, 3.0, 2.0)
+    monkeypatch.setattr(P, "STOP_FADE_SECONDS", 0.11)
+    monkeypatch.setattr(P, "UNDUCK_SECONDS", 0.13)
+    monkeypatch.setattr(P, "TRACK_FADE_SECONDS", 0.07)
+    folder, songs = audio_files("01.mp3", "02.mp3")
+    c = make_config(mode="playlist", playlist_folder=folder, fade_enabled=True, max_volume=80)
+    app, player, mp = player_factory(c)
+    lengths = []
+    real = player._ramp
+
+    def spy(gen, target, secs, **kw):
+        lengths.append((target, round(secs, 2)))
+        return real(gen, target, secs, **kw)
+
+    player._ramp = spy
+    player.play(c)
+    _wait_loaded(mp, 1, player)
+    assert wait_until(lambda: (80, 0.3) in lengths)              # start: the Fade setting
+    player.duck(40)
+    assert wait_until(lambda: (40, 0.1) in lengths)              # duck down (fast_timing: 0.1)
+    player.unduck(80)
+    assert wait_until(lambda: (80, 0.13) in lengths)             # back up: slower
+    mp.finish()
+    _wait_loaded(mp, 2, player)
+    assert wait_until(lambda: (80, 0.07) in lengths)             # next song
+    player.stop(wait=True, timeout=3)
+    assert (0, 0.11) in lengths                                  # stopping
+    lengths.clear()
+    c["fade_enabled"] = False
+    player.play(c)
+    _wait_loaded(mp, 3, player)
+    player.unduck(80)
+    player.stop(wait=True, timeout=3)
+    assert all(secs <= 0.01 for _target, secs in lengths)
 
 
 def test_set_level_moves_the_volume_while_playing(player_factory, make_config,
