@@ -444,6 +444,24 @@ def test_shuffle_switch_on_the_playlist_card(appmod, root, cfg_path, tmp_path, f
     a.monitor.stop(wait=True)
 
 
+def test_exclude_box_lines_up_with_the_player_boxes(appmod, root, cfg_path, fast_timing):
+    """Switching from Player to Exclude Apps: the box's top is where Now
+    playing starts and its bottom where the last card ends, in both modes."""
+    a = make_app(appmod, root)
+    a._show_window()
+    single, playlist = a._mode_cards
+    for mode, last in (("single", single), ("playlist", playlist)):
+        a.mode_pill.invoke(mode)
+        pump(root, 0.2)
+        box = a.exclude_card
+        assert box.winfo_y() == a.np_card.winfo_y()
+        assert box.winfo_y() + box.winfo_height() == last.winfo_y() + last.winfo_height()
+    # Shuffle doesn't make the playlist card taller than the Single one
+    assert playlist.winfo_height() == single.winfo_height()
+    assert a.shuffle_switch.winfo_ismapped()
+    a.monitor.stop(wait=True)
+
+
 def test_settings_layout(appmod, root, cfg_path, fast_timing):
     a = make_app(appmod, root)
     a._show_window()

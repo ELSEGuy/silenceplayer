@@ -103,6 +103,8 @@ class App:
         self.monitoring  = False
         self._status     = "Ready."
         self._hint_after = None          # a hint on a greyed-out control is showing
+        self._align_pending = False
+        self._exclude_pady = None
         self._hint_tip = None
         self._hint_shown_at = 0.0
         self.tray        = None
@@ -839,11 +841,15 @@ class App:
 
         playlist_card = tk.Frame(parent, bg=CARD, padx=16, pady=12)
         round_corners(playlist_card)
-        label(playlist_card, "Ambient Sound Playlist (Folder)", bold=True).grid(
-            row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
-        # Shuffle shares the title row (the card stays as tall as the Single one).
+        title_row = tk.Frame(playlist_card, bg=CARD)
+        title_row.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+        label(title_row, "Ambient Sound Playlist (Folder)", bold=True).pack(side="left")
+        # Shuffle is placed over the right end of the title row instead of
+        # being packed in it: the switch is taller than the title and would make
+        # this card taller than the Single one (the Player tab's bottom edge
+        # would then move with the mode).
         shuffle_row = tk.Frame(playlist_card, bg=CARD)
-        shuffle_row.grid(row=0, column=0, columnspan=3, sticky="e", pady=(0, 4))
+        shuffle_row.place(in_=title_row, relx=1.0, rely=0.5, anchor="e")
         label(shuffle_row, "Shuffle", size=9, bold=True, color=DIM).pack(side="left", padx=(0, 8))
         self.shuffle_var = tk.BooleanVar(value=self.config.get("playlist_shuffle", False) is True)
 
@@ -960,6 +966,7 @@ class App:
         self.start_btn.pack(side="left", padx=6)
         button(btn_frame, "Save Settings", self._save_settings, color=theme.WARNING).pack(side="left", padx=6)
 
+        self._mode_cards = (single_card, playlist_card)
         _refresh_mode()
         self._refresh_path_fields()
 
@@ -975,6 +982,7 @@ class App:
 
     def _build_now_playing(self, parent, CARD, FG, DIM, BTN_BG, ACC):
         card = tk.Frame(parent, bg=CARD, padx=8, pady=10)
+        self.np_card = card
         round_corners(card)
         card.pack(fill="x", padx=24, pady=(10, 0))
         head = tk.Frame(card, bg=CARD)
@@ -1243,6 +1251,10 @@ class App:
         card = tk.Frame(parent, bg=CARD, padx=16, pady=12)
         round_corners(card)
         card.pack(fill="both", padx=24, pady=12, expand=True)
+        self.exclude_card = card
+        # Its top and bottom follow the Player tab's boxes (_align_exclude_card).
+        for widget in (self.tab_main, self.np_card, *self._mode_cards):
+            widget.bind("<Configure>", self._align_exclude_card_soon, add="+")
 
         tk.Label(card, text="Exclude Apps", bg=CARD, fg=FG,
                  font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 2))
@@ -1331,6 +1343,31 @@ class App:
         self._playing_shown = None
         self._update_playing_now([])          # its chip goes away at once
         return True
+
+    def _align_exclude_card_soon(self, event=None):
+        if not self._align_pending:
+            self._align_pending = True
+            self.root.after_idle(self._align_exclude_card)
+
+    def _align_exclude_card(self):
+        """Line the Exclude Apps box up with the Player tab: its top with the
+        Now playing card, its bottom with the last card (Ambient Sound File or
+        Playlist), so nothing jumps when switching tabs. Measured on the PC,
+        since the cards' heights depend on Windows' fonts. (Both tabs share one
+        place, so their coordinates match.)"""
+        self._align_pending = False
+        shown = [c for c in self._mode_cards if c.winfo_manager() == "pack"]
+        if not shown or self.tab_main.winfo_height() <= 1:
+            return
+        last = shown[0]
+        top = self.np_card.winfo_y()
+        bottom = self.tab_main.winfo_height() - (last.winfo_y() + last.winfo_height())
+        if top < 0 or bottom < 0:
+            return
+        pady = (top, bottom)
+        if self._exclude_pady != pady:
+            self._exclude_pady = pady
+            self.exclude_card.pack_configure(pady=pady)
 
     def _on_tab_changed(self, tab):
         # Scrolling names only move while their tab is in front.
