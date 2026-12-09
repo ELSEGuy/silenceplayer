@@ -2,6 +2,30 @@
 
 ## v1.4.2
 
+### Added
+- **Play Now.** While Silence Player waits for silence, or after another app
+  stopped the ambient sound, a Play Now button next to Stop Monitoring (and
+  in the tray menu) starts it right away. If another app is still playing,
+  the usual rule applies at once: it ducks, or with 0% stops again.
+- **Shuffle.** A Shuffle switch on the playlist card plays every song once in
+  random order, then starts a new order. It applies from the next song, also
+  while playing.
+
+### Changed
+- **New defaults** for a fresh install: Volume 50%, Silence Timeout 15 s,
+  Duck to 60%. FluentFlyout, iCUE and SignalRGB are excluded apps from the
+  start instead of being on the Mirroring Fix list. Saved settings are kept.
+- **The volume goes down to 10%**, not 5%. A saved 5% becomes 10%.
+- **One corner size everywhere.** Cards, lists, buttons, fields, tabs and the
+  badge all use the same rounded corner; anything too small for it has fully
+  round ends.
+- **"Stop Monitoring to change…" is easy to see.** Clicking the greyed-out
+  mode or playlist Browse button shows the reason in a small bubble next to
+  it and in yellow in the status bar, for 4 seconds. Before, the status bar
+  overwrote it within half a second.
+- The Now playing card no longer says "Monitoring is off"; the status bar
+  under the window already does.
+
 ### Fixed
 - **Ducking after you switch the audio output.** After changing the output
   device in Windows (speakers to headset, say), Silence Player could say

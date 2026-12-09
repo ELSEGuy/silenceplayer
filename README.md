@@ -23,14 +23,14 @@
 
 ## ✨ Features
 
-- 🎵 Play a single audio file or an entire playlist
+- 🎵 Play a single audio file or an entire playlist, in order or shuffled
 - 🔇 Automatically detects when your PC becomes silent
-- ⏱️ Customizable silence delay
+- ⏱️ Customizable silence delay, or Play Now to start right away
 - 🌊 Optional fade in and fade out
 - 🦆 Duck ambient audio when external audio is detected
 - 🔁 Loop, stop, and playlist looping modes
-- 🚫 Exclude specific applications from audio detection
-- 💬 Mirroring Fix for Discord, SignalRGB, Wallpaper Engine and more
+- 🚫 Exclude specific applications from audio detection (FluentFlyout, iCUE and SignalRGB are excluded out of the box)
+- 💬 Mirroring Fix for Discord, Wallpaper Engine, OBS and more
 - 🖥️ Runs quietly in the Windows system tray, and can start with Windows
 - 🔔 Tells you when a new version is out
 - ▶️ Shows what's playing, in the window and on the tray icon
@@ -77,11 +77,11 @@ Playback is powered by VLC.
 
 ## 💬 Mirroring Fix
 
-Some apps listen to everything your PC plays and show a fake level in the Windows mixer while doing it, without making any sound themselves. Discord does this while streaming; audio-reactive apps like SignalRGB and Wallpaper Engine do it all the time. Without help, Silence Player would see them "playing" the moment your ambient sound starts, and stop it.
+Some apps listen to everything your PC plays and show a fake level in the Windows mixer while doing it, without making any sound themselves. Discord does this while streaming; audio-reactive apps like Wallpaper Engine do it all the time. Without help, Silence Player would see them "playing" the moment your ambient sound starts, and stop it.
 
 The Mirroring Fix (on by default, in the **Advanced** tab) checks what these apps really output. If they make real sound (someone talks on Discord, a video wallpaper has audio), Silence Player reacts as usual. If they're only reacting to your sound, they're ignored.
 
-It comes with Discord, SignalRGB, Wallpaper Engine, Lively Wallpaper, OBS, Streamlabs, XSplit, Medal, Rainmeter, iCUE and FluentFlyout on the list, and you can add any other app.
+It comes with Discord, Wallpaper Engine, Lively Wallpaper, OBS, Streamlabs, XSplit, Medal and Rainmeter on the list, and you can add any other app. (SignalRGB, iCUE and FluentFlyout never play anything worth stopping for, so they are in **Exclude Apps** instead.)
 
 Silence Player watches every output device (speakers, headset, virtual devices). Audio routing apps such as NVIDIA Broadcast, Voicemeeter, SteelSeries Sonar, Elgato Wave Link, FxSound and Krisp are ignored on their own: they only re-play other apps' sound, and those apps are detected directly. If an app starts "playing" right after your ambient sound does, Silence Player notices and offers to add it in one click.
 
