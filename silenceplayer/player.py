@@ -607,8 +607,7 @@ class AmbientPlayer:
                 s = _PlaybackSession("single", path)
                 start_pos = plan_single_start(path, resume)
                 s.current_path, s.current_index, s.pending_pos = path, 0, start_pos
-                target, args = self._run_single, (s, path, max_vol,
-                                                  config.get("single_loop_mode", "loop"))
+                target, args = self._run_single, (s, path, max_vol)
             else:
                 folder = config["playlist_folder"]
                 s = _PlaybackSession("playlist", folder)
@@ -932,7 +931,12 @@ class AmbientPlayer:
             s.track_started.set()
         return True
 
-    def _run_single(self, s, path, max_vol, loop_mode):
+    def _run_single(self, s, path, max_vol):
+        def loops():
+            """Loop or Stop, read live: switching it while playing applies to
+            this play's end (the playlist's loop mode works the same way)."""
+            return self.app.config.get("single_loop_mode", "loop") != "stop"
+
         with self._lock:
             self._target_vol = max_vol
         if not self._start_track(s, path, s.pending_pos, 0, fade=True):
@@ -941,7 +945,7 @@ class AmbientPlayer:
                 self.app.set_status(s.error)
             return
         while not s.stop_event.is_set():
-            self._wait_for_track_end(s, lambda: self._end_fade_secs(loop_mode == "loop"))
+            self._wait_for_track_end(s, lambda: self._end_fade_secs(loops()))
             if s.stop_event.is_set():
                 return
             with self._lock:
@@ -954,7 +958,7 @@ class AmbientPlayer:
                         self.app.set_status(s.error)
                     return
                 continue
-            if loop_mode != "loop":
+            if not loops():
                 return
             # Starting over: fades back in as long as the end faded out.
             with self._lock:

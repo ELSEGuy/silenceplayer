@@ -24,6 +24,8 @@
   Stop, or a playlist on Stop) it fades out over 4 s, like the fade-in at the
   start. Short files fade for at most a third of their length. With Fade off
   nothing changes: no end fade, and a loop starts over at once.
+- **Loop / Stop applies while playing** in Single File mode too, like the
+  playlist's loop modes: before, the switch only counted from the next start.
 - **Seeking dips out and back in** (0.15 s / 0.1 s) instead of cutting from
   one spot to the other.
 - **New defaults** for a fresh install: Volume 50%, Silence Timeout 15 s,

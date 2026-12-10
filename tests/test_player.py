@@ -1090,3 +1090,44 @@ def test_end_fade_ignores_vlc_reporting_zero_near_the_end(
     after = mp.volumes[mark:]
     assert all(a >= b for a, b in zip(after, after[1:], strict=False)), after
     player.stop(wait=True, timeout=3)
+
+
+# ── Single File: Loop / Stop switched while playing ──────────────────────────
+
+def test_single_loop_switched_to_stop_while_playing_stops_at_the_end(
+        player_factory, make_config, audio_files, fast_timing, monkeypatch, appmod):
+    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 0.2)
+    folder, (rain,) = audio_files("rain.opus")
+    c = make_config(mode="single", mp3_path=rain, fade_enabled=True, max_volume=80,
+                    single_loop_mode="loop")
+    app, player, mp = player_factory(c)
+    player.play(c)
+    _wait_loaded(mp, 1, player)
+    assert wait_until(lambda: player._end_info is not None
+                      and player._end_info[1] == pytest.approx(0.2))
+    app.config["single_loop_mode"] = "stop"         # the switch in the window
+    # The end fade becomes the final one (as long as the start fade-in)...
+    assert wait_until(lambda: player._end_info[1] == pytest.approx(appmod.FADE_SECONDS))
+    mp.finish()
+    _wait_finished(player)                           # ...and the file doesn't start over
+    assert mp.loads == [rain]
+
+
+def test_single_stop_switched_to_loop_while_playing_starts_over(
+        player_factory, make_config, audio_files, fast_timing, monkeypatch, appmod):
+    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 0.2)
+    folder, (rain,) = audio_files("rain.opus")
+    c = make_config(mode="single", mp3_path=rain, fade_enabled=True, max_volume=80,
+                    single_loop_mode="stop")
+    app, player, mp = player_factory(c)
+    player.play(c)
+    _wait_loaded(mp, 1, player)
+    assert wait_until(lambda: player._end_info is not None
+                      and player._end_info[1] == pytest.approx(appmod.FADE_SECONDS))
+    app.config["single_loop_mode"] = "loop"
+    assert wait_until(lambda: player._end_info[1] == pytest.approx(0.2))
+    mp.finish()
+    _wait_loaded(mp, 2, player)
+    assert mp.loads == [rain, rain]
+    assert player.playing
+    player.stop(wait=True, timeout=3)
