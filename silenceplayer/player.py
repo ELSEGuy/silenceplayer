@@ -71,6 +71,14 @@ def fade_volume(begin, target, x):
     return db_to_volume(g0 + (g1 - g0) * s)
 
 
+def end_fade_factor(remaining, secs):
+    """End-of-file fade layer with `remaining` seconds left of a `secs` long
+    fade: the same S-curve, from 1 (no effect) down to 0 at the end."""
+    if secs <= 0 or remaining >= secs:
+        return 1.0
+    return fade_volume(100.0, 0.0, 1.0 - max(0.0, remaining) / secs) / 100.0
+
+
 class _SessionVolume:
     """Sets this process's own volume in the Windows mixer (ISimpleAudioVolume).
 
@@ -212,6 +220,7 @@ class _PlaybackSession:
         self.error = None
         self.paused = False                   # paused by the user (tray menu)
         self.switch_to = None                 # single mode: file picked while playing
+        self.jumped_to = None                 # a seek's new position, for the end fade
 
 
 class AmbientPlayer:
@@ -249,6 +258,11 @@ class AmbientPlayer:
         self._resume = None
         self._applied_vol = 0.0     # last volume we gave VLC
         self._seek_to = None        # where a seek jumps once its dip has faded out
+        # End-of-file fade: a second volume layer, on top of every other fade,
+        # that brings the sound down over the file's last seconds (see
+        # _wait_for_track_end). 1.0 = no effect.
+        self._end_factor = 1.0
+        self._end_info = None       # (length ms, fade s) of the file now playing
         self._target_vol = 0        # where volume should settle (max or ducked)
         self._closed = False
         self.last_error = None
@@ -385,10 +399,19 @@ class AmbientPlayer:
     def _jump(self, ms):
         try:
             self.media_player.set_time(ms)
-            return True
         except Exception:
             log.warning("VLC seek failed", exc_info=True)
             return False
+        # The end fade follows the new position at once (we're silent now).
+        s = self._session
+        if s is not None:
+            s.jumped_to = ms
+        if self._end_info is not None:
+            length, secs = self._end_info
+            remaining = (length - ms) / 1000.0
+            self._set_end_factor(end_fade_factor(remaining, secs)
+                                 if secs > 0 and remaining <= secs else 1.0)
+        return True
 
     def _seek_with_dip(self, s, gen):
         out_secs, in_secs = self.SEEK_FADE_SECONDS
@@ -461,6 +484,16 @@ class AmbientPlayer:
         # percent steps would be up to 1 dB apart in the middle of a fade.
         vol = max(0.0, min(100.0, float(vol_percent)))
         self._applied_vol = vol
+        self._output(vol * self._end_factor)
+
+    def _set_end_factor(self, factor):
+        """The end-of-file fade layer (0-1, on the volume scale: multiplying
+        the volume adds the factor's dB). Caller holds the lock."""
+        if factor != self._end_factor:
+            self._end_factor = factor
+            self._output(self._applied_vol * factor)
+
+    def _output(self, vol):
         if self._session_volume.set(vol):
             return
         try:
@@ -773,6 +806,7 @@ class AmbientPlayer:
             s.track_started.clear()
             s.current_path, s.current_index, s.pending_pos = path, index, start_pos
             self._new_ramp()
+            self._end_factor, self._end_info = 1.0, None     # a new file: no end fade yet
             # Start silent when fading in (no blip at the old volume).
             self._set_volume(0 if fade else self._target_vol)
         if not self._load_and_play(s, path, start_pos, wait_for_audio=fade):
@@ -790,13 +824,63 @@ class AmbientPlayer:
                    abort_event=s.stop_event, start=0)
         return not s.stop_event.is_set()
 
-    def _wait_for_track_end(self, s):
-        # A paused track is not finished: VLC reports "not playing" while paused.
-        # Also returns when the user picks another file (switch_single).
+    def _wait_for_track_end(self, s, end_fade=None):
+        """Wait for the file to finish, fading it out over its last seconds.
+
+        `end_fade()` gives the fade length (0 = none); it is asked again as the
+        end comes near, so a loop mode changed meanwhile counts. The position
+        runs on a clock between VLC's position updates (which are coarse), so
+        the fade is as smooth as the others; seeking re-anchors it (_jump).
+        A paused track is not finished: VLC reports "not playing" while paused.
+        Also returns when the user picks another file (switch_single)."""
+        pos = vlc_seen = secs = None
+        at = time.monotonic()
         while (not s.stop_event.is_set() and s.switch_to is None
                and (self._is_playing() or s.paused)):
             self._session_volume.sync()
-            s.stop_event.wait(self.SWITCH_POLL_SECONDS if s.paused else self.POLL_SECONDS)
+            now = time.monotonic()
+            if s.paused or end_fade is None:
+                at = now                       # paused: the position doesn't move
+                s.stop_event.wait(self.SWITCH_POLL_SECONDS if s.paused else self.POLL_SECONDS)
+                continue
+            with self._lock:
+                try:
+                    length = self.media_player.get_length() or 0
+                    vlc_ms = self.media_player.get_time()
+                except Exception:
+                    length, vlc_ms = 0, None
+                jumped, s.jumped_to = s.jumped_to, None
+            if length <= 0 or vlc_ms is None or vlc_ms < 0:
+                s.stop_event.wait(self.POLL_SECONDS)       # length not known (yet)
+                continue
+            if jumped is not None or pos is None:
+                pos = jumped if jumped is not None else vlc_ms
+            else:
+                pos += (now - at) * 1000.0
+                if vlc_ms != vlc_seen and (vlc_ms > pos or pos - vlc_ms > 1000):
+                    pos = vlc_ms        # VLC is ahead, or well behind (a stall): follow it
+            vlc_seen, at = vlc_ms, now
+            remaining = (length - pos) / 1000.0
+            if secs is None or remaining > secs + 1.0:
+                # Decided as the end comes near; at most a third of the file.
+                secs = min(max(0.0, end_fade()), length / 3000.0)
+            in_window = secs > 0 and remaining <= secs
+            with self._lock:
+                self._end_info = (length, secs)
+                self._set_end_factor(end_fade_factor(remaining, secs) if in_window else 1.0)
+            if in_window:
+                wait = self.STEP_SECONDS
+            else:
+                wait = max(self.STEP_SECONDS, min(self.POLL_SECONDS, remaining - secs - 0.05))
+            s.stop_event.wait(wait)
+
+    def _end_fade_secs(self, another_play_follows):
+        """Length of the fade at the end of a file: between two plays (the next
+        song, or the file starting over) the same as the next play's fade-in;
+        when playback ends for good, the same as the fade-in at the start."""
+        if self.app.config.get("fade_enabled", True) is False:
+            return 0.0
+        return self.TRACK_FADE_SECONDS if another_play_follows else self._get_fade_secs()
 
     SWITCH_POLL_SECONDS = 0.1
 
@@ -851,7 +935,7 @@ class AmbientPlayer:
                 self.app.set_status(s.error)
             return
         while not s.stop_event.is_set():
-            self._wait_for_track_end(s)
+            self._wait_for_track_end(s, lambda: self._end_fade_secs(loop_mode == "loop"))
             if s.stop_event.is_set():
                 return
             with self._lock:
@@ -866,7 +950,12 @@ class AmbientPlayer:
                 continue
             if loop_mode != "loop":
                 return
-            if not self._start_track(s, path, 0.0, 0, fade=False):
+            # Starting over: fades back in as long as the end faded out.
+            with self._lock:
+                info = self._end_info
+            restart_fade = info[1] if info is not None else self._end_fade_secs(True)
+            if not self._start_track(s, path, 0.0, 0, fade=restart_fade > 0,
+                                     fade_secs=restart_fade or None):
                 if not s.stop_event.is_set():
                     s.error = f"Could not play {os.path.basename(path)} — the file may have been moved or deleted."
                     self.app.set_status(s.error)
@@ -904,7 +993,8 @@ class AmbientPlayer:
                 continue
             failures = 0
             start_pos = 0.0
-            self._wait_for_track_end(s)
+            self._wait_for_track_end(s, lambda: self._end_fade_secs(
+                self.app.config.get("playlist_loop_mode", "loop_playlist") != "stop"))
             if s.stop_event.is_set():
                 return
             current_mode = self.app.config.get("playlist_loop_mode", "loop_playlist")

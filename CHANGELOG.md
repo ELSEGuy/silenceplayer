@@ -18,6 +18,12 @@
   length: the ambient sound fades in over 4 s, stops over 1 s when another
   app starts playing, ducks in 1 s and comes back up over 3 s; pause takes
   0.2 s and resume 0.1 s.
+- **Every file fades out at its end**, loops included. Between two plays (the
+  next playlist song, or a file starting over) it fades out over 2 s and the
+  next play fades in over 2 s. When playback ends for good (Single File on
+  Stop, or a playlist on Stop) it fades out over 4 s, like the fade-in at the
+  start. Short files fade for at most a third of their length. With Fade off
+  nothing changes: no end fade, and a loop starts over at once.
 - **Seeking dips out and back in** (0.15 s / 0.1 s) instead of cutting from
   one spot to the other.
 - **New defaults** for a fresh install: Volume 50%, Silence Timeout 15 s,
