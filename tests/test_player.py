@@ -382,7 +382,12 @@ def test_fades_use_windows_mixer_volume_when_available(player_factory, make_conf
     assert wait_until(lambda: control.levels and abs(control.levels[-1] - 0.8 ** 3) < 1e-9)
     assert mp.volumes == [], "VLC volume must not be used when the mixer session works"
     rising = control.levels[control.levels.index(0.0, -60):]
-    assert rising == sorted(rising) and len(rising) > 20      # many small steps
+    assert rising == sorted(rising)
+    # Many small steps, as many as the fade's length gives (15 with the short
+    # test fade), not the few jumps of a deferred VLC volume. (The zeros held
+    # while waiting for the sound to start vary with the machine's speed.)
+    steps = [level for level in rising if level > 0]
+    assert len(steps) >= round(appmod.FADE_SECONDS / player.STEP_SECONDS) - 1, steps
     player.stop()
     assert wait_until(lambda: control.levels[-1] == 0.0)
 
