@@ -634,13 +634,13 @@ def test_ramp_is_smooth_and_keeps_its_length(player_factory, make_config, audio_
 
 def test_each_situation_has_its_own_fade_length(player_factory, make_config, audio_files,
                                                fast_timing, monkeypatch, appmod):
-    """Start 4 s (the Fade setting), stop 1 s, duck 1 s down / 3 s up, next
-    playlist song 2 s; with Fade off only the duck still fades."""
+    """Start 4 s (the Fade setting) and every next song the same, stop 1 s,
+    duck 1 s down / 3 s up; with Fade off only the duck still fades."""
     P = appmod.AmbientPlayer
-    assert (P.STOP_FADE_SECONDS, P.UNDUCK_SECONDS, P.TRACK_FADE_SECONDS) == (1.0, 3.0, 2.0)
+    assert (appmod.FADE_SECONDS, P.STOP_FADE_SECONDS, P.UNDUCK_SECONDS) == (0.3, 1.0, 3.0)
+    assert not hasattr(P, "TRACK_FADE_SECONDS")     # no separate between-songs length
     monkeypatch.setattr(P, "STOP_FADE_SECONDS", 0.11)
     monkeypatch.setattr(P, "UNDUCK_SECONDS", 0.13)
-    monkeypatch.setattr(P, "TRACK_FADE_SECONDS", 0.07)
     folder, songs = audio_files("01.mp3", "02.mp3")
     c = make_config(mode="playlist", playlist_folder=folder, fade_enabled=True, max_volume=80)
     app, player, mp = player_factory(c)
@@ -659,9 +659,10 @@ def test_each_situation_has_its_own_fade_length(player_factory, make_config, aud
     assert wait_until(lambda: (40, 0.1) in lengths)              # duck down (fast_timing: 0.1)
     player.unduck(80)
     assert wait_until(lambda: (80, 0.13) in lengths)             # back up: slower
+    lengths.clear()
     mp.finish()
     _wait_loaded(mp, 2, player)
-    assert wait_until(lambda: (80, 0.07) in lengths)             # next song
+    assert wait_until(lambda: (80, 0.3) in lengths)              # next song: as the start
     player.stop(wait=True, timeout=3)
     assert (0, 0.11) in lengths                                  # stopping
     lengths.clear()
@@ -925,7 +926,7 @@ def _falls_to_silence_while_playing(mp, timeout=3.0):
 
 def test_playlist_song_fades_out_at_its_end_then_the_next_fades_in(
         player_factory, make_config, audio_files, fast_timing, monkeypatch, appmod):
-    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 0.3)
+    monkeypatch.setattr(appmod, "FADE_SECONDS", 0.3)
     folder, songs = audio_files("01.mp3", "02.mp3")
     c = make_config(mode="playlist", playlist_folder=folder, fade_enabled=True,
                     max_volume=80, playlist_loop_mode="loop_playlist")
@@ -939,7 +940,7 @@ def test_playlist_song_fades_out_at_its_end_then_the_next_fades_in(
     ending = mp.volumes[mark:]
     assert all(a >= b for a, b in zip(ending, ending[1:], strict=False)), ending
     assert len({v for v in ending if 0 < v < 80}) >= 5, f"not a fade: {ending}"
-    assert player._end_info[1] == pytest.approx(0.3)            # another song follows
+    assert player._end_info[1] == pytest.approx(0.3)            # the Fade setting
     mark = len(mp.volumes)
     mp.finish()
     _wait_loaded(mp, 2, player)
@@ -952,7 +953,7 @@ def test_playlist_song_fades_out_at_its_end_then_the_next_fades_in(
 
 def test_single_loop_fades_out_and_back_in_the_same_length(
         player_factory, make_config, audio_files, fast_timing, monkeypatch, appmod):
-    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 0.25)
+    monkeypatch.setattr(appmod, "FADE_SECONDS", 0.25)
     folder, (rain,) = audio_files("rain.mp3")
     c = make_config(mode="single", mp3_path=rain, fade_enabled=True, max_volume=80,
                     single_loop_mode="loop")
@@ -999,27 +1000,26 @@ def test_a_final_end_fades_as_long_as_the_start(player_factory, make_config,
     assert mp.loads == [rain]
 
 
-def test_playlist_end_fade_follows_the_loop_mode_set_while_playing(
+def test_every_end_fades_as_long_as_the_start_whatever_the_loop_mode(
         player_factory, make_config, audio_files, fast_timing, monkeypatch, appmod):
-    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 0.2)
     folder, songs = audio_files("01.mp3", "02.mp3")
     c = make_config(mode="playlist", playlist_folder=folder, fade_enabled=True,
                     max_volume=80, playlist_loop_mode="loop_playlist")
     app, player, mp = player_factory(c)
     player.play(c)
     _wait_loaded(mp, 1, player)
-    assert wait_until(lambda: player._end_info is not None
-                      and player._end_info[1] == pytest.approx(0.2))
-    app.config["playlist_loop_mode"] = "stop"               # this song is now the last
-    assert wait_until(lambda: player._end_info[1] == pytest.approx(appmod.FADE_SECONDS))
-    app.config["playlist_loop_mode"] = "loop_song"          # it will start over
-    assert wait_until(lambda: player._end_info[1] == pytest.approx(0.2))
+    for mode in ("loop_playlist", "stop", "loop_song"):
+        app.config["playlist_loop_mode"] = mode
+        assert wait_until(lambda: player._end_info is not None
+                          and player._end_info[1] == pytest.approx(appmod.FADE_SECONDS))
+    monkeypatch.setattr(appmod, "FADE_SECONDS", 0.5)        # the Fade setting decides
+    assert wait_until(lambda: player._end_info[1] == pytest.approx(0.5))
     player.stop(wait=True, timeout=3)
 
 
 def test_short_files_fade_for_at_most_a_third_of_their_length(
         player_factory, make_config, audio_files, fast_timing, monkeypatch, appmod):
-    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 2.0)
+    monkeypatch.setattr(appmod, "FADE_SECONDS", 2.0)
     folder, (rain,) = audio_files("rain.mp3")
     c = make_config(mode="single", mp3_path=rain, fade_enabled=True, max_volume=80)
     app, player, mp = player_factory(c)
@@ -1033,7 +1033,7 @@ def test_short_files_fade_for_at_most_a_third_of_their_length(
 
 def test_no_end_fade_when_fade_is_off(player_factory, make_config, audio_files,
                                       fast_timing, monkeypatch, appmod):
-    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 0.2)
+    monkeypatch.setattr(appmod, "FADE_SECONDS", 0.2)
     c, player, mp = _playing_single(player_factory, make_config, audio_files,
                                     max_volume=80, single_loop_mode="loop")
     assert wait_until(lambda: mp.volume == 80)
@@ -1050,7 +1050,7 @@ def test_no_end_fade_when_fade_is_off(player_factory, make_config, audio_files,
 
 def test_seeking_back_from_the_end_brings_the_sound_back(
         player_factory, make_config, audio_files, fast_timing, monkeypatch, appmod):
-    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 0.5)
+    monkeypatch.setattr(appmod, "FADE_SECONDS", 0.5)
     folder, (rain,) = audio_files("rain.mp3")
     c = make_config(mode="single", mp3_path=rain, fade_enabled=True, max_volume=80)
     app, player, mp = player_factory(c)
@@ -1073,7 +1073,7 @@ def test_end_fade_ignores_vlc_reporting_zero_near_the_end(
     """Near the end of an Ogg file (Opus) VLC 3.0 reports position 0 while the
     last second still plays (measured). That must not cancel the fade: before
     the fix the sound jumped back to full for that last second."""
-    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 0.6)
+    monkeypatch.setattr(appmod, "FADE_SECONDS", 0.6)
     folder, (rain,) = audio_files("rain.opus")
     c = make_config(mode="single", mp3_path=rain, fade_enabled=True, max_volume=80,
                     single_loop_mode="loop")
@@ -1096,36 +1096,31 @@ def test_end_fade_ignores_vlc_reporting_zero_near_the_end(
 
 def test_single_loop_switched_to_stop_while_playing_stops_at_the_end(
         player_factory, make_config, audio_files, fast_timing, monkeypatch, appmod):
-    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 0.2)
+    monkeypatch.setattr(appmod, "FADE_SECONDS", 0.2)
     folder, (rain,) = audio_files("rain.opus")
     c = make_config(mode="single", mp3_path=rain, fade_enabled=True, max_volume=80,
                     single_loop_mode="loop")
     app, player, mp = player_factory(c)
     player.play(c)
     _wait_loaded(mp, 1, player)
-    assert wait_until(lambda: player._end_info is not None
-                      and player._end_info[1] == pytest.approx(0.2))
+    assert wait_until(lambda: player._end_info is not None)
     app.config["single_loop_mode"] = "stop"         # the switch in the window
-    # The end fade becomes the final one (as long as the start fade-in)...
-    assert wait_until(lambda: player._end_info[1] == pytest.approx(appmod.FADE_SECONDS))
     mp.finish()
-    _wait_finished(player)                           # ...and the file doesn't start over
+    _wait_finished(player)                           # the file doesn't start over
     assert mp.loads == [rain]
 
 
 def test_single_stop_switched_to_loop_while_playing_starts_over(
         player_factory, make_config, audio_files, fast_timing, monkeypatch, appmod):
-    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 0.2)
+    monkeypatch.setattr(appmod, "FADE_SECONDS", 0.2)
     folder, (rain,) = audio_files("rain.opus")
     c = make_config(mode="single", mp3_path=rain, fade_enabled=True, max_volume=80,
                     single_loop_mode="stop")
     app, player, mp = player_factory(c)
     player.play(c)
     _wait_loaded(mp, 1, player)
-    assert wait_until(lambda: player._end_info is not None
-                      and player._end_info[1] == pytest.approx(appmod.FADE_SECONDS))
+    assert wait_until(lambda: player._end_info is not None)
     app.config["single_loop_mode"] = "loop"
-    assert wait_until(lambda: player._end_info[1] == pytest.approx(0.2))
     mp.finish()
     _wait_loaded(mp, 2, player)
     assert mp.loads == [rain, rain]

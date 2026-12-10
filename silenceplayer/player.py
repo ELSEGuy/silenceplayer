@@ -237,12 +237,13 @@ class AmbientPlayer:
         fades can't fight each other.
     """
 
-    # Fade lengths. The start of the ambient sound uses the Fade setting
-    # (config.FADE_SECONDS, 4 s); with Fade off these are all instant except
-    # the duck, pause and seek, which never jump.
+    # Fade lengths. Every start and end of a file uses the Fade setting
+    # (config.FADE_SECONDS, 4 s, Apple Music's default crossfade): the first
+    # start, the next playlist song, a file starting over, and the fade-out
+    # before each of them. With Fade off these are all instant except the
+    # duck, pause and seek, which never jump.
     STOP_FADE_SECONDS  = 1.0    # stopping: another app wants to be heard
     UNDUCK_SECONDS     = 3.0    # back up after a duck: slower than going down
-    TRACK_FADE_SECONDS = 2.0    # the next song of a playlist
     STEP_SECONDS       = 0.02   # the volume is updated 50 times a second
     DUCK_STEPS        = 20
     DUCK_STEP_SECONDS = 0.05    # duck: DUCK_STEPS x DUCK_STEP_SECONDS = 1 s
@@ -827,7 +828,7 @@ class AmbientPlayer:
         """Wait for the file to finish, fading it out over its last seconds.
 
         `end_fade()` gives the fade length (0 = none); it is asked again as the
-        end comes near, so a loop mode changed meanwhile counts. The position
+        end comes near, so a Fade setting changed meanwhile counts. The position
         runs on a clock between VLC's position updates (which are coarse: every
         0.3 s, and only every second for Opus), so the fade is as smooth as the
         others. VLC is followed forward only: near the end of an Ogg file (Opus)
@@ -879,13 +880,12 @@ class AmbientPlayer:
                 wait = max(self.STEP_SECONDS, min(self.POLL_SECONDS, remaining - secs - 0.05))
             s.stop_event.wait(wait)
 
-    def _end_fade_secs(self, another_play_follows):
-        """Length of the fade at the end of a file: between two plays (the next
-        song, or the file starting over) the same as the next play's fade-in;
-        when playback ends for good, the same as the fade-in at the start."""
+    def _end_fade_secs(self):
+        """Length of the fade at the end of a file: the same as every fade-in
+        (the Fade setting), whether another play follows or not. 0 = none."""
         if self.app.config.get("fade_enabled", True) is False:
             return 0.0
-        return self.TRACK_FADE_SECONDS if another_play_follows else self._get_fade_secs()
+        return self._get_fade_secs()
 
     SWITCH_POLL_SECONDS = 0.1
 
@@ -945,7 +945,7 @@ class AmbientPlayer:
                 self.app.set_status(s.error)
             return
         while not s.stop_event.is_set():
-            self._wait_for_track_end(s, lambda: self._end_fade_secs(loops()))
+            self._wait_for_track_end(s, self._end_fade_secs)
             if s.stop_event.is_set():
                 return
             with self._lock:
@@ -963,7 +963,7 @@ class AmbientPlayer:
             # Starting over: fades back in as long as the end faded out.
             with self._lock:
                 info = self._end_info
-            restart_fade = info[1] if info is not None else self._end_fade_secs(True)
+            restart_fade = info[1] if info is not None else self._end_fade_secs()
             if not self._start_track(s, path, 0.0, 0, fade=restart_fade > 0,
                                      fade_secs=restart_fade or None):
                 if not s.stop_event.is_set():
@@ -977,7 +977,6 @@ class AmbientPlayer:
         order = PlaylistOrder(len(files))
         last = index
         failures = 0
-        first = True                # the start of the ambient sound: the Fade setting
         while not s.stop_event.is_set():
             loop_mode = self.app.config.get("playlist_loop_mode", "loop_playlist")
             if index is None:                       # the end of the playlist
@@ -988,9 +987,8 @@ class AmbientPlayer:
             last = index
             path = files[index]
             self.app.set_status(f"Playing: {os.path.basename(path)}")
-            fade_secs = None if first else self._fade_or_instant(self.TRACK_FADE_SECONDS)
-            first = False
-            if not self._start_track(s, path, start_pos, index, fade=True, fade_secs=fade_secs):
+            # Every song fades in like the first one (the Fade setting).
+            if not self._start_track(s, path, start_pos, index, fade=True):
                 if s.stop_event.is_set():
                     return
                 failures += 1
@@ -1003,8 +1001,7 @@ class AmbientPlayer:
                 continue
             failures = 0
             start_pos = 0.0
-            self._wait_for_track_end(s, lambda: self._end_fade_secs(
-                self.app.config.get("playlist_loop_mode", "loop_playlist") != "stop"))
+            self._wait_for_track_end(s, self._end_fade_secs)
             if s.stop_event.is_set():
                 return
             current_mode = self.app.config.get("playlist_loop_mode", "loop_playlist")

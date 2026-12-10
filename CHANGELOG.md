@@ -15,15 +15,14 @@
 - **Smoother fades.** Every fade now follows an S-curve in loudness (dB): the
   sound creeps in and fades away with no jump at the start and no audible
   landing at the end, updated 50 times a second. Each situation has its own
-  length: the ambient sound fades in over 4 s, stops over 1 s when another
-  app starts playing, ducks in 1 s and comes back up over 3 s; pause takes
-  0.2 s and resume 0.1 s.
-- **Every file fades out at its end**, loops included. Between two plays (the
-  next playlist song, or a file starting over) it fades out over 2 s and the
-  next play fades in over 2 s. When playback ends for good (Single File on
-  Stop, or a playlist on Stop) it fades out over 4 s, like the fade-in at the
-  start. Short files fade for at most a third of their length. With Fade off
-  nothing changes: no end fade, and a loop starts over at once.
+  length: every file fades in over 4 s (Apple Music's default crossfade
+  length), stops over 1 s when another app starts playing, ducks in 1 s and
+  comes back up over 3 s; pause takes 0.2 s and resume 0.1 s.
+- **Every file fades in and out over 4 s**, loops included: the first start,
+  the next playlist song and a file starting over all fade in over 4 s, and
+  every file fades out over its last 4 s, whatever comes next. Short files
+  fade for at most a third of their length. With Fade off nothing changes:
+  no end fade, and the next song or a loop starts at once.
 - **Loop / Stop applies while playing** in Single File mode too, like the
   playlist's loop modes: before, the switch only counted from the next start.
 - **Seeking dips out and back in** (0.15 s / 0.1 s) instead of cutting from
