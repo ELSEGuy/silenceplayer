@@ -1126,3 +1126,25 @@ def test_single_stop_switched_to_loop_while_playing_starts_over(
     assert mp.loads == [rain, rain]
     assert player.playing
     player.stop(wait=True, timeout=3)
+
+
+def test_shuffle_only_applies_with_loop_playlist(appmod):
+    from silenceplayer.player import shuffle_applies
+    assert shuffle_applies({"playlist_shuffle": True, "playlist_loop_mode": "loop_playlist"})
+    assert shuffle_applies({"playlist_shuffle": True})                 # the default mode
+    for mode in ("loop_song", "stop"):
+        assert not shuffle_applies({"playlist_shuffle": True, "playlist_loop_mode": mode})
+    assert not shuffle_applies({"playlist_shuffle": False, "playlist_loop_mode": "loop_playlist"})
+
+
+def test_playlist_on_stop_starts_at_the_first_song_even_with_shuffle_on(
+        player_factory, make_config, audio_files, fast_timing):
+    folder, songs = audio_files(*[f"{i:02d}.mp3" for i in range(8)])
+    for _ in range(4):                                  # a random start would show up
+        c = make_config(mode="playlist", playlist_folder=folder, playlist_shuffle=True,
+                        playlist_loop_mode="stop")
+        app, player, mp = player_factory(c)
+        player.play(c)
+        _wait_loaded(mp, 1, player)
+        assert mp.loads[0] == songs[0]
+        player.stop(wait=True, timeout=3)

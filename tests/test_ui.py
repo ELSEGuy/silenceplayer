@@ -444,6 +444,37 @@ def test_shuffle_switch_on_the_playlist_card(appmod, root, cfg_path, tmp_path, f
     a.monitor.stop(wait=True)
 
 
+def test_shuffle_is_greyed_out_unless_loop_playlist(appmod, root, cfg_path, tmp_path,
+                                                   fast_timing):
+    folder = tmp_path / "ambient"
+    folder.mkdir()
+    (folder / "rain.mp3").write_bytes(b"")
+    cfg_path.write_text(json.dumps({"mode": "playlist", "playlist_folder": str(folder),
+                                    "playlist_shuffle": True, "playlist_loop_mode": "stop"}))
+    a = make_app(appmod, root)
+    a._show_window()
+    a.mode_pill.invoke("playlist")
+    pump(root, 0.1)
+    # Stop at start-up: greyed out, keeps its setting, a click says why
+    assert a.shuffle_switch.cget("state") == "disabled"
+    assert a.shuffle_label.cget("fg") == appmod.theme.DISABLED
+    a.shuffle_switch.invoke()
+    assert a.shuffle_switch.get() is True and a.config["playlist_shuffle"] is True
+    a._shuffle_locked_hint()
+    assert a.status_var.get() == a.SHUFFLE_LOCKED
+    # Loop Playlist: usable again, with the setting it had
+    a.playlist_loop_pill.invoke("loop_playlist")
+    assert a.shuffle_switch.cget("state") == "normal" and a.shuffle_switch.get() is True
+    assert a.shuffle_label.cget("fg") == appmod.theme.LABEL
+    a.shuffle_switch.invoke()
+    assert a.config["playlist_shuffle"] is False
+    # Loop Song: greyed out again
+    a.playlist_loop_pill.invoke("loop_song")
+    assert a.shuffle_switch.cget("state") == "disabled"
+    a.player.stop(wait=True, timeout=3)
+    a.monitor.stop(wait=True)
+
+
 def test_exclude_box_lines_up_with_the_player_boxes(appmod, root, cfg_path, fast_timing):
     """Switching from Player to Exclude Apps: the box's top is where Now
     playing starts and its bottom where the last card ends, in both modes."""

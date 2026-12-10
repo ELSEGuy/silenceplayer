@@ -71,6 +71,13 @@ def fade_volume(begin, target, x):
     return db_to_volume(g0 + (g1 - g0) * s)
 
 
+def shuffle_applies(config):
+    """Shuffle only means something with Loop Playlist: Loop Song repeats one
+    song and Stop ends after it (the window greys the switch out then)."""
+    return (config.get("playlist_shuffle", False) is True
+            and config.get("playlist_loop_mode", "loop_playlist") == "loop_playlist")
+
+
 def end_fade_factor(remaining, secs):
     """End-of-file fade layer with `remaining` seconds left of a `secs` long
     fade: the same S-curve, from 1 (no effect) down to 0 at the end."""
@@ -612,8 +619,8 @@ class AmbientPlayer:
             else:
                 folder = config["playlist_folder"]
                 s = _PlaybackSession("playlist", folder)
-                index, start_pos = plan_playlist_start(
-                    folder, files, resume, shuffle=config.get("playlist_shuffle") is True)
+                index, start_pos = plan_playlist_start(folder, files, resume,
+                                                       shuffle=shuffle_applies(config))
                 s.current_path, s.current_index, s.pending_pos = files[index], index, start_pos
                 target, args = self._run_playlist, (s, files, index, start_pos, max_vol)
 
@@ -1013,4 +1020,4 @@ class AmbientPlayer:
 
     def _shuffle(self):
         """Shuffle is read before every track, so switching it applies to the next one."""
-        return self.app.config.get("playlist_shuffle", False) is True
+        return shuffle_applies(self.app.config)

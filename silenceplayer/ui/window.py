@@ -850,7 +850,8 @@ class App:
         # would then move with the mode).
         shuffle_row = tk.Frame(playlist_card, bg=CARD)
         shuffle_row.place(in_=title_row, relx=1.0, rely=0.5, anchor="e")
-        label(shuffle_row, "Shuffle", size=9, bold=True, color=DIM).pack(side="left", padx=(0, 8))
+        self.shuffle_label = label(shuffle_row, "Shuffle", size=9, bold=True, color=DIM)
+        self.shuffle_label.pack(side="left", padx=(0, 8))
         self.shuffle_var = tk.BooleanVar(value=self.config.get("playlist_shuffle", False) is True)
 
         def toggle_shuffle(on):
@@ -861,6 +862,10 @@ class App:
         self.shuffle_switch = Switch(shuffle_row, value=self.shuffle_var.get(),
                                      command=toggle_shuffle)
         self.shuffle_switch.pack(side="left")
+        # Greyed out unless Loop Playlist (see _update_shuffle_state); a click
+        # on it then says why, like the other greyed-out controls.
+        self.shuffle_switch.bind("<ButtonPress-1>", self._shuffle_locked_hint, add="+")
+        self.shuffle_label.bind("<ButtonPress-1>", self._shuffle_locked_hint, add="+")
         self.playlist_var = tk.StringVar()
         self.playlist_browse_btn = button(playlist_card, "Browse", self._browse_playlist)
         self.playlist_browse_btn.config(disabledforeground=theme.DISABLED)
@@ -874,6 +879,7 @@ class App:
         def on_playlist_loop(val):
             self.playlist_loop_var.set(val)
             self.config["playlist_loop_mode"] = val
+            self._update_shuffle_state()
 
         self.playlist_loop_pill = SegmentedControl(
             playlist_card, [("Loop Song", "loop_song", ACC), ("Stop", "stop", theme.ERROR),
@@ -881,6 +887,7 @@ class App:
             self.playlist_loop_var.get(), command=on_playlist_loop, track=BTN_BG,
             font=("Segoe UI", 9, "bold"), pad_x=10, height=30, equal=False)
         self.playlist_loop_pill.grid(row=1, column=2, sticky="w")
+        self._update_shuffle_state()
         # This row also holds three loop modes, so the name gets what's left.
         self.playlist_entry = self._path_field(
             playlist_card, self.playlist_var, self._browse_playlist, BTN_BG, FG,
@@ -1622,6 +1629,19 @@ class App:
             # Single File mode: the sound that is playing changes over now.
             if self.mode_var.get() == "single" and self.player.switch_single(path):
                 self.set_status(f"Switching to {display_name(path)}...")
+
+    SHUFFLE_LOCKED = "Shuffle only works with Loop Playlist."
+
+    def _update_shuffle_state(self):
+        """Shuffle is greyed out with Loop Song and Stop, where it does nothing
+        (one song repeats, or playback ends after it). It keeps its setting."""
+        usable = self.playlist_loop_var.get() == "loop_playlist"
+        self.shuffle_switch.config(state="normal" if usable else "disabled")
+        self.shuffle_label.config(fg=theme.LABEL if usable else theme.DISABLED)
+
+    def _shuffle_locked_hint(self, event=None):
+        if self.shuffle_switch.cget("state") == "disabled":
+            self.show_hint(self.SHUFFLE_LOCKED, self.shuffle_switch)
 
     PLAYLIST_LOCKED = "Stop Monitoring to change the playlist."
     MODE_LOCKED = "Stop Monitoring to change the mode."

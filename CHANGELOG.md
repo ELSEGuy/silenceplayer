@@ -9,7 +9,8 @@
   the usual rule applies at once: it ducks, or with 0% stops again.
 - **Shuffle.** A Shuffle switch on the playlist card plays every song once in
   random order, then starts a new order. It applies from the next song, also
-  while playing.
+  while playing. It works with Loop Playlist and is greyed out with Loop Song
+  and Stop, where it would do nothing.
 
 ### Changed
 - **Smoother fades.** Every fade now follows an S-curve in loudness (dB): the
