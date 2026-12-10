@@ -220,7 +220,7 @@ class _PlaybackSession:
         self.error = None
         self.paused = False                   # paused by the user (tray menu)
         self.switch_to = None                 # single mode: file picked while playing
-        self.jumped_to = None                 # a seek's new position, for the end fade
+        self.jumped_to = None                 # (ms, when) of a seek, for the end fade
 
 
 class AmbientPlayer:
@@ -405,7 +405,7 @@ class AmbientPlayer:
         # The end fade follows the new position at once (we're silent now).
         s = self._session
         if s is not None:
-            s.jumped_to = ms
+            s.jumped_to = (ms, time.monotonic())
         if self._end_info is not None:
             length, secs = self._end_info
             remaining = (length - ms) / 1000.0
@@ -829,8 +829,11 @@ class AmbientPlayer:
 
         `end_fade()` gives the fade length (0 = none); it is asked again as the
         end comes near, so a loop mode changed meanwhile counts. The position
-        runs on a clock between VLC's position updates (which are coarse), so
-        the fade is as smooth as the others; seeking re-anchors it (_jump).
+        runs on a clock between VLC's position updates (which are coarse: every
+        0.3 s, and only every second for Opus), so the fade is as smooth as the
+        others. VLC is followed forward only: near the end of an Ogg file (Opus)
+        it reports 0 while the last second still plays (measured, VLC 3.0), so
+        a position going back is not believed. Our own seeks re-anchor it (_jump).
         A paused track is not finished: VLC reports "not playing" while paused.
         Also returns when the user picks another file (switch_single)."""
         pos = vlc_seen = secs = None
@@ -853,12 +856,15 @@ class AmbientPlayer:
             if length <= 0 or vlc_ms is None or vlc_ms < 0:
                 s.stop_event.wait(self.POLL_SECONDS)       # length not known (yet)
                 continue
-            if jumped is not None or pos is None:
-                pos = jumped if jumped is not None else vlc_ms
+            if jumped is not None:
+                jump_ms, jump_at = jumped
+                pos = jump_ms + (now - jump_at) * 1000.0  # VLC plays on from the seek
+            elif pos is None:
+                pos = vlc_ms
             else:
                 pos += (now - at) * 1000.0
-                if vlc_ms != vlc_seen and (vlc_ms > pos or pos - vlc_ms > 1000):
-                    pos = vlc_ms        # VLC is ahead, or well behind (a stall): follow it
+                if vlc_ms != vlc_seen and vlc_ms > pos:
+                    pos = vlc_ms                           # VLC is ahead: follow it
             vlc_seen, at = vlc_ms, now
             remaining = (length - pos) / 1000.0
             if secs is None or remaining > secs + 1.0:

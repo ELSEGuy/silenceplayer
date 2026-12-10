@@ -1066,3 +1066,27 @@ def test_seeking_back_from_the_end_brings_the_sound_back(
     assert player.seek(mp.length_ms / 1000)                  # to the very end: quiet
     assert wait_until(lambda: player._end_factor < 0.5)
     player.stop(wait=True, timeout=3)
+
+
+def test_end_fade_ignores_vlc_reporting_zero_near_the_end(
+        player_factory, make_config, audio_files, fast_timing, monkeypatch, appmod):
+    """Near the end of an Ogg file (Opus) VLC 3.0 reports position 0 while the
+    last second still plays (measured). That must not cancel the fade: before
+    the fix the sound jumped back to full for that last second."""
+    monkeypatch.setattr(appmod.AmbientPlayer, "TRACK_FADE_SECONDS", 0.6)
+    folder, (rain,) = audio_files("rain.opus")
+    c = make_config(mode="single", mp3_path=rain, fade_enabled=True, max_volume=80,
+                    single_loop_mode="loop")
+    app, player, mp = player_factory(c)
+    player.play(c)
+    _wait_loaded(mp, 1, player)
+    assert wait_until(lambda: mp.volume == 80)
+    _near_the_end(mp, 0.5)
+    assert wait_until(lambda: 0 < mp.volume < 40), mp.volumes[-10:]
+    mark = len(mp.volumes)
+    with mp.lock:
+        mp.position_ms = 0                  # what VLC reports in the last second
+    _falls_to_silence_while_playing(mp)
+    after = mp.volumes[mark:]
+    assert all(a >= b for a, b in zip(after, after[1:], strict=False)), after
+    player.stop(wait=True, timeout=3)
