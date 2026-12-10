@@ -48,11 +48,20 @@ def test_curve_is_continuous_not_a_circle():
     assert early and max(early) > 0
 
 
-def test_radius_is_limited_so_corners_never_overlap():
+def test_too_short_for_the_radius_becomes_a_capsule():
+    """Every corner in the app is the same size: a corner is never made smaller
+    to fit; the shape gets fully round ends instead."""
     assert max_radius(40, 20) == pytest.approx(10 / EXTENT)
-    pts = continuous_rect(40, 20, 50)
-    assert all(0 <= x <= 40 and 0 <= y <= 20 for x, y in pts)
+    assert continuous_rect(40, 20, 50) == capsule(40, 20)
+    assert continuous_rect(100, 30, rounded.RADIUS) == capsule(100, 30)
+    tall_enough = round(2 * rounded.RADIUS * EXTENT) + 1
+    assert continuous_rect(100, tall_enough, rounded.RADIUS) != capsule(100, tall_enough)
     assert continuous_rect(40, 20, 0) == [(0, 0), (40, 0), (40, 20), (0, 20)]
+
+
+def test_one_corner_radius_for_the_whole_app():
+    names = [n for n in dir(rounded) if n.startswith("RADIUS")]
+    assert names == ["RADIUS"] and rounded.RADIUS == 14
 
 
 def test_capsule_has_round_ends():
@@ -109,8 +118,45 @@ def test_round_box_wraps_an_entry(root):
     entry.pack()
     box.pack()
     pump(root, 0.05)
-    assert len(box.round_corner_pieces) == 4
     assert box.cget("bg") == "#313244"
+    # one line of text is too short for the app's corners: a pill
+    assert all(p.winfo_ismapped() for p in box.round_end_pieces)
+    assert not any(p.winfo_ismapped() for p in box.round_corner_pieces)
+    left, right = box.round_end_pieces
+    assert left.winfo_x() == 0 and right.winfo_x() + right.winfo_width() == box.winfo_width()
+    assert left.winfo_height() == box.winfo_height()
+
+
+def test_pill_ends_cover_the_frame_exactly_at_odd_heights(root):
+    """Windows rounds a centred position down: an end centred in a 31 px tall
+    field sat 1 px low and the field's square top edge showed above it."""
+    holder = tk.Frame(root, bg="#2a2a3e")
+    holder.pack()
+    for height in (30, 31, 33):
+        box = tk.Frame(holder, bg="#313244", width=300, height=height)
+        box.pack_propagate(False)
+        box.pack(pady=2)
+        round_corners(box)
+        pump(root, 0.05)
+        for piece, anchor in zip(box.round_end_pieces, ("nw", "ne"), strict=True):
+            info = piece.place_info()
+            assert info["anchor"] == anchor and float(info["rely"]) == 0
+            assert piece.winfo_y() == 0 and piece.winfo_height() == height
+
+
+def test_round_corners_switch_between_pill_and_corners_when_resized(root):
+    holder = tk.Frame(root, bg="#2a2a3e")
+    holder.pack()
+    card = tk.Frame(holder, bg="#313244", width=200, height=30)
+    card.pack_propagate(False)
+    card.pack()
+    round_corners(card)
+    pump(root, 0.05)
+    assert all(p.winfo_ismapped() for p in card.round_end_pieces)
+    card.config(height=80)
+    pump(root, 0.05)
+    assert all(p.winfo_ismapped() for p in card.round_corner_pieces)
+    assert not any(p.winfo_ismapped() for p in card.round_end_pieces)
 
 
 def test_round_button_acts_like_a_button(root):
@@ -162,7 +208,7 @@ def test_round_button_size_follows_text_and_width(root):
 def test_badge_without_command_has_no_press_effect(root):
     holder = tk.Frame(root, bg="#2a2a3e")
     holder.pack()
-    badge = RoundButton(holder, text="Playing", border=0, radius=rounded.RADIUS_SMALL)
+    badge = RoundButton(holder, text="Playing", border=0, radius=rounded.RADIUS)
     badge.pack()
     pump(root, 0.05)
     image = badge.cget("image")

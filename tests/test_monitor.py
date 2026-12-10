@@ -272,10 +272,10 @@ def test_mirroring_app_is_ignored(appmod, make_config):
     clock = Clock()
     apps = set()
     app, mon = make_monitor(appmod, make_config, lambda ex: set(apps), clock=clock)
-    app.mirror_fix = FakeFix({"signalrgb.exe": False})
+    app.mirror_fix = FakeFix({"wallpaper64.exe": False})
     state, ev = _start_ambient(appmod, mon, app, clock, apps)
-    clock.t += 5
-    apps.add("signalrgb.exe")            # reacts to our ambient sound
+    clock.t += appmod.FADE_SECONDS + 3       # past the start cooldown (fade-in + 2 s)
+    apps.add("wallpaper64.exe")            # reacts to our ambient sound
     mon._tick(state, ev)
     assert app.player.stops == 0 and state.ambient_triggered
 
@@ -286,7 +286,7 @@ def test_unlisted_app_reacting_to_ambient_is_suggested(appmod, make_config):
     app, mon = make_monitor(appmod, make_config, lambda ex: set(apps), clock=clock)
     app.mirror_fix = FakeFix({})
     state, ev = _start_ambient(appmod, mon, app, clock, apps)
-    clock.t += 5
+    clock.t += appmod.FADE_SECONDS + 3       # past the start cooldown (fade-in + 2 s)
     apps.add("audioviz.exe")
     mon._tick(state, ev)
     assert app.player.stops == 1
@@ -387,13 +387,13 @@ def test_discord_stream_scenario_from_the_bug_report(appmod, make_config):
 
 
 def test_mirror_app_still_ignored_while_an_excluded_app_plays(appmod, make_config):
-    """SignalRGB mirroring an excluded app's sound must not block ambient."""
+    """Wallpaper Engine mirroring an excluded app's sound must not block ambient."""
     clock = Clock()
     app, mon = make_monitor(
         appmod, make_config,
-        lambda ex: _playing(appmod, {"signalrgb.exe"}, excluded_audible={"spotify.exe"}),
+        lambda ex: _playing(appmod, {"wallpaper64.exe"}, excluded_audible={"spotify.exe"}),
         clock=clock, silence_seconds=5)
-    app.mirror_fix = FlexFix({"signalrgb.exe": False})
+    app.mirror_fix = FlexFix({"wallpaper64.exe": False})
     state, ev = appmod._MonitorState(), threading.Event()
     mon._tick(state, ev)
     clock.t += 6
@@ -407,18 +407,18 @@ def test_mirror_filter_stays_on_while_ambient_fades_out(appmod, make_config):
     app, mon = make_monitor(appmod, make_config, lambda ex: _playing(appmod, apps),
                             clock=clock, silence_seconds=5, duck_percent=0)
     app.player = AudiblePlayer()
-    app.mirror_fix = FlexFix({"signalrgb.exe": False})
+    app.mirror_fix = FlexFix({"wallpaper64.exe": False})
     state, ev = appmod._MonitorState(), threading.Event()
     mon._tick(state, ev)
     clock.t += 6
     mon._tick(state, ev)                                  # ambient starts
-    clock.t += 5
+    clock.t += appmod.FADE_SECONDS + 3       # past the start cooldown (fade-in + 2 s)
     apps.add("spotify.exe")
     mon._tick(state, ev)                                  # stops → fading out
     assert not state.ambient_triggered and app.player.audible
 
     apps.clear()
-    apps.add("signalrgb.exe")                             # still mirroring the fade-out
+    apps.add("wallpaper64.exe")                             # still mirroring the fade-out
     clock.t += 0.5
     mon._tick(state, ev)
     assert state.silence_start is not None                # ignored
@@ -466,15 +466,15 @@ def test_paused_sound_cannot_be_mirrored(appmod, make_config):
     app, mon = make_monitor(appmod, make_config, lambda ex: _playing(appmod, apps),
                             clock=clock, silence_seconds=5, duck_percent=50)
     app.player = AudiblePlayer()
-    app.mirror_fix = FlexFix({"signalrgb.exe": False})
+    app.mirror_fix = FlexFix({"wallpaper64.exe": False})
     state, ev = appmod._MonitorState(), threading.Event()
     mon._tick(state, ev)
     clock.t += 6
     mon._tick(state, ev)                   # ambient starts
     app.player.audible = False             # the user pauses it
     app.player.paused = True
-    clock.t += 5
-    apps.add("signalrgb.exe")
+    clock.t += appmod.FADE_SECONDS + 3       # past the start cooldown (fade-in + 2 s)
+    apps.add("wallpaper64.exe")
     mon._tick(state, ev)
     assert app.mirror_fix.asked == [], "nothing to mirror while paused"
     assert state.ducked
@@ -498,3 +498,86 @@ def test_keep_playing_100_status_says_playing(appmod, make_config):
     clock.t += 1
     mon._tick(state, ev)
     assert app.statuses[-1] == "Playing ambient sound..."
+
+
+# ── Play Now ────────────────────────────────────────────────────────────────
+
+class DuckRecorder(StubPlayer):
+    def __init__(self):
+        super().__init__()
+        self.ducks = []
+
+    def duck(self, v):
+        self.ducks.append(v)
+
+
+def test_play_now_skips_the_silence_wait(appmod, make_config):
+    clock = Clock()
+    app, mon = make_monitor(appmod, make_config, lambda ex: set(), clock=clock,
+                            silence_seconds=30)
+    state, ev = appmod._MonitorState(), threading.Event()
+    mon._tick(state, ev)
+    assert mon.info.phase == "waiting" and app.player.plays == 0
+    mon._play_now.set()                       # what play_now() does while running
+    clock.t += 1
+    mon._tick(state, ev)
+    assert app.player.plays == 1 and state.ambient_triggered
+    assert mon.info.phase == "playing"
+    assert not mon._play_now.is_set()
+
+
+def test_play_now_does_nothing_while_ambient_plays(appmod, make_config):
+    clock = Clock()
+    app, mon = make_monitor(appmod, make_config, lambda ex: set(), clock=clock)
+    state, ev = _start_ambient(appmod, mon, app, clock, set())
+    mon._play_now.set()
+    clock.t += 1
+    mon._tick(state, ev)
+    assert app.player.plays == 1                         # not started a second time
+    assert not mon._play_now.is_set()
+
+
+def test_play_now_while_another_app_plays_then_ducks(appmod, make_config):
+    """Normal rules apply right away: with Duck 60% it plays quieter."""
+    clock = Clock()
+    apps = {"spotify.exe"}
+    app, mon = make_monitor(appmod, make_config, lambda ex: set(apps), clock=clock,
+                            duck_percent=60, max_volume=50)
+    app.player = DuckRecorder()
+    state, ev = appmod._MonitorState(), threading.Event()
+    mon._tick(state, ev)
+    assert mon.info.phase == "audio"
+    mon._play_now.set()
+    clock.t += 0.5
+    mon._tick(state, ev)
+    assert app.player.plays == 1
+    clock.t += 0.5
+    mon._tick(state, ev)                                  # no start cooldown
+    assert app.player.ducks == [30.0] and mon.info.phase == "ducked"
+    assert app.suspects == [], "an app that was already playing is no mirroring suspect"
+
+
+def test_play_now_while_another_app_plays_with_stop_stops_again(appmod, make_config):
+    clock = Clock()
+    apps = {"spotify.exe"}
+    app, mon = make_monitor(appmod, make_config, lambda ex: set(apps), clock=clock,
+                            duck_percent=0)
+    state, ev = appmod._MonitorState(), threading.Event()
+    mon._tick(state, ev)
+    mon._play_now.set()
+    clock.t += 0.5
+    mon._tick(state, ev)
+    clock.t += 0.5
+    mon._tick(state, ev)
+    assert app.player.plays == 1 and app.player.stops == 1
+    assert not state.ambient_triggered and app.suspects == []
+
+
+def test_play_now_needs_monitoring(appmod, make_config, fast_timing):
+    app, mon = make_monitor(appmod, make_config, lambda ex: set())
+    assert mon.play_now() is False
+    mon.start()
+    assert wait_until(lambda: mon.running)
+    assert mon.play_now() is True
+    assert wait_until(lambda: app.player.plays == 1, timeout=2)
+    mon.stop(wait=True)

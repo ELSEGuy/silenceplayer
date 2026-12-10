@@ -37,9 +37,7 @@ from ..sources import display_name, validate_ambient_source
 from ..startup import StartupEntry
 from ..ui import theme
 from ..ui.rounded import (
-    RADIUS_CARD,
-    RADIUS_CONTROL,
-    RADIUS_SMALL,
+    RADIUS,
     RoundButton,
     RoundList,
     RoundScrollbar,
@@ -69,7 +67,7 @@ class App:
     WINDOW_W, WINDOW_H = 520, 760   # height: re-measured at startup (_measure_height)
     BOTTOM_MARGIN = 14             # space under the last card
     VOLUME_STEP = 5                # the volume slider moves 5, 10, 15 … 100
-    VOLUME_LOWEST = 5              # muting makes no sense for the ambient sound
+    VOLUME_LOWEST = 10             # quieter than this isn't worth playing
     DUCK_STEP = 10                 # the duck slider: 0 (stop), 10 … 90, 100 (keep playing)
     UI_POLL_MS = 50
 
@@ -104,6 +102,11 @@ class App:
         self._suggested  = []
         self.monitoring  = False
         self._status     = "Ready."
+        self._hint_after = None          # a hint on a greyed-out control is showing
+        self._align_pending = False
+        self._exclude_pady = None
+        self._hint_tip = None
+        self._hint_shown_at = 0.0
         self.tray        = None
         self.instance    = instance
         self._startup    = StartupEntry()
@@ -194,7 +197,77 @@ class App:
         if msg == self._status:
             return
         self._status = msg
-        self.call_in_ui(self.status_var.set, msg)
+        self.call_in_ui(self._show_status)
+
+    def _show_status(self):
+        if self._hint_after is not None:
+            return            # a hint is showing; the latest status comes back after it
+        self.status_var.set(self._status)
+
+    # ── hints on greyed-out controls ──
+    #
+    # Clicking a control that is greyed out while monitoring says why, next to
+    # the control (a small bubble, like a Windows teaching tip) and in the status
+    # bar, in the warning colour. Both stay HINT_MS: the monitor rewrites the
+    # status bar twice a second, which used to wipe the hint out at once.
+
+    HINT_MS = 4000
+
+    def show_hint(self, message, widget, x=None):
+        """Show `message` near `widget` (horizontally at `x` inside it, or its
+        middle) and in the status bar, for HINT_MS."""
+        if self._hint_after is not None:
+            self.root.after_cancel(self._hint_after)
+        self._hint_after = self.root.after(self.HINT_MS, self._end_hint)
+        self.status_var.set(message)
+        self.status_label.config(fg=theme.WARNING)
+        self._show_hint_bubble(message, widget, x)
+
+    def _show_hint_bubble(self, message, widget, x=None):
+        self._hide_hint_bubble()
+        if self.root.state() == "withdrawn" or not widget.winfo_ismapped():
+            return
+        tip = tk.Toplevel(self.root)
+        tip.wm_overrideredirect(True)
+        bubble = tk.Label(tip, text=message, bg=theme.PANE, fg=theme.WARNING,
+                          font=("Segoe UI", 9, "bold"), padx=12, pady=6, bd=0)
+        bubble.pack()
+        bubble.bind("<ButtonPress>", lambda e: self._hide_hint_bubble())
+        tip.update_idletasks()
+        mid = widget.winfo_rootx() + (widget.winfo_width() / 2 if x is None else x)
+        left = round(mid - tip.winfo_reqwidth() / 2)
+        win_left = self.root.winfo_rootx()
+        win_right = win_left + self.root.winfo_width()
+        left = max(win_left + 8, min(left, win_right - 8 - tip.winfo_reqwidth()))
+        top = widget.winfo_rooty() + widget.winfo_height() + 6
+        tip.wm_geometry(f"+{left}+{top}")
+        round_window_corners(tip, theme.WARNING)   # Windows 11 border in the hint's colour
+        self._hint_tip = tip
+        self._hint_shown_at = time.monotonic()
+
+    def _hide_hint_bubble(self, event=None):
+        tip = self._hint_tip
+        if tip is None:
+            return
+        # The click that showed the bubble reaches the window too: not a dismissal.
+        if event is not None and time.monotonic() - self._hint_shown_at < 0.2:
+            return
+        self._hint_tip = None
+        try:
+            tip.destroy()
+        except tk.TclError:
+            pass
+
+    def _end_hint(self):
+        if self._hint_after is not None:
+            try:
+                self.root.after_cancel(self._hint_after)
+            except (tk.TclError, ValueError):
+                pass
+        self._hint_after = None
+        self._hide_hint_bubble()
+        self.status_label.config(fg=theme.LABEL)
+        self.status_var.set(self._status)
 
     # ── config persistence ──
     #
@@ -440,6 +513,8 @@ class App:
                                   if self._update_info is not None else "Download update"),
                     self._tray_update,
                     visible=lambda item: self._update_info is not None),
+                pystray.MenuItem("Play Now", self._tray_play_now,
+                                 visible=lambda item: self._play_now_available()),
                 pystray.MenuItem(
                     lambda item: "Stop Monitoring" if self.monitoring else "Start Monitoring",
                     self._tray_toggle),
@@ -477,6 +552,8 @@ class App:
             items.append(("Resume" if now.kind == "paused" else "Pause", self._np_toggle_pause))
         if self._update_info is not None:
             items.append((f"Download v{self._update_info.version}", self._open_update))
+        if self._play_now_available(now):
+            items.append(("Play Now", self._play_now))
         items.append(("Stop Monitoring" if self.monitoring else "Start Monitoring",
                       self._toggle_monitoring))
         items += [None, ("Quit", self._quit)]
@@ -484,6 +561,9 @@ class App:
 
     def _tray_update(self, icon=None, item=None):
         self.call_in_ui(self._open_update)
+
+    def _tray_play_now(self, icon=None, item=None):
+        self.call_in_ui(self._play_now)
 
     def _tray_toggle(self, icon=None, item=None):
         self.call_in_ui(self._toggle_monitoring)
@@ -521,6 +601,7 @@ class App:
         if self._commit_inputs():
             self._revert_invalid_fields()   # invalid typed values never applied
         self.root.withdraw()
+        self._hide_hint_bubble()
         self._stop_playing_now()
 
     def _quit(self):
@@ -530,6 +611,7 @@ class App:
         log.info("Quit requested")
         self.monitoring = False
         self.root.withdraw()
+        self._hide_hint_bubble()
         self._stop_playing_now()
 
         self.updater.stop()
@@ -640,7 +722,7 @@ class App:
 
         # "A new version is available" (hidden until needed).
         self.update_row = tk.Frame(status_frame, bg=theme.CARD, padx=12, pady=8)
-        round_corners(self.update_row, RADIUS_CARD)
+        round_corners(self.update_row)
         self.update_label = tk.Label(self.update_row, bg=theme.CARD, fg=FG,
                                      font=("Segoe UI", 9), wraplength=470, justify="left")
         self.update_label.pack(anchor="w")
@@ -659,7 +741,7 @@ class App:
 
         # One-click fix for an app that seems to mirror our sound (hidden until needed).
         self.suggest_row = tk.Frame(status_frame, bg=theme.CARD, padx=12, pady=8)
-        round_corners(self.suggest_row, RADIUS_CARD)
+        round_corners(self.suggest_row)
         self.suggest_label = tk.Label(self.suggest_row, bg=theme.CARD, fg=FG,
                                       font=("Segoe UI", 9), wraplength=470, justify="left")
         self.suggest_label.pack(anchor="w")
@@ -689,6 +771,8 @@ class App:
                                      padx=side_pad,
                                      wraplength=max(240, self.WINDOW_W - 2 * side_pad - 16))
         self.status_label.pack(fill="x")
+        # Any click in the window closes a hint bubble (the status bar keeps it).
+        self.root.bind("<ButtonPress>", self._hide_hint_bubble, add="+")
         tk.Label(status_frame, text=version_text, bg=theme.PANE, fg=theme.DISABLED,
                  font=("Segoe UI", 8)).place(in_=self.status_label, relx=0, rely=0.5,
                                              x=10, anchor="w")
@@ -757,8 +841,31 @@ class App:
 
         playlist_card = tk.Frame(parent, bg=CARD, padx=16, pady=12)
         round_corners(playlist_card)
-        label(playlist_card, "Ambient Sound Playlist (Folder)", bold=True).grid(
-            row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        title_row = tk.Frame(playlist_card, bg=CARD)
+        title_row.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+        label(title_row, "Ambient Sound Playlist (Folder)", bold=True).pack(side="left")
+        # Shuffle is placed over the right end of the title row instead of
+        # being packed in it: the switch is taller than the title and would make
+        # this card taller than the Single one (the Player tab's bottom edge
+        # would then move with the mode).
+        shuffle_row = tk.Frame(playlist_card, bg=CARD)
+        shuffle_row.place(in_=title_row, relx=1.0, rely=0.5, anchor="e")
+        self.shuffle_label = label(shuffle_row, "Shuffle", size=9, bold=True, color=DIM)
+        self.shuffle_label.pack(side="left", padx=(0, 8))
+        self.shuffle_var = tk.BooleanVar(value=self.config.get("playlist_shuffle", False) is True)
+
+        def toggle_shuffle(on):
+            """Applies from the next song, also while playing."""
+            self.shuffle_var.set(on)
+            self.config["playlist_shuffle"] = on
+
+        self.shuffle_switch = Switch(shuffle_row, value=self.shuffle_var.get(),
+                                     command=toggle_shuffle)
+        self.shuffle_switch.pack(side="left")
+        # Greyed out unless Loop Playlist (see _update_shuffle_state); a click
+        # on it then says why, like the other greyed-out controls.
+        self.shuffle_switch.bind("<ButtonPress-1>", self._shuffle_locked_hint, add="+")
+        self.shuffle_label.bind("<ButtonPress-1>", self._shuffle_locked_hint, add="+")
         self.playlist_var = tk.StringVar()
         self.playlist_browse_btn = button(playlist_card, "Browse", self._browse_playlist)
         self.playlist_browse_btn.config(disabledforeground=theme.DISABLED)
@@ -772,6 +879,7 @@ class App:
         def on_playlist_loop(val):
             self.playlist_loop_var.set(val)
             self.config["playlist_loop_mode"] = val
+            self._update_shuffle_state()
 
         self.playlist_loop_pill = SegmentedControl(
             playlist_card, [("Loop Song", "loop_song", ACC), ("Stop", "stop", theme.ERROR),
@@ -779,6 +887,7 @@ class App:
             self.playlist_loop_var.get(), command=on_playlist_loop, track=BTN_BG,
             font=("Segoe UI", 9, "bold"), pad_x=10, height=30, equal=False)
         self.playlist_loop_pill.grid(row=1, column=2, sticky="w")
+        self._update_shuffle_state()
         # This row also holds three loop modes, so the name gets what's left.
         self.playlist_entry = self._path_field(
             playlist_card, self.playlist_var, self._browse_playlist, BTN_BG, FG,
@@ -857,10 +966,14 @@ class App:
 
         btn_frame = tk.Frame(parent, bg=BG)
         btn_frame.pack(pady=6)
+        # Play Now: shown while monitoring waits (or the sound was stopped), see
+        # _refresh_play_now.
+        self.play_now_btn = button(btn_frame, "Play Now", self._play_now, color=ACC)
         self.start_btn = button(btn_frame, "Start Monitoring", self._toggle_monitoring, color=theme.ACTIVE)
         self.start_btn.pack(side="left", padx=6)
         button(btn_frame, "Save Settings", self._save_settings, color=theme.WARNING).pack(side="left", padx=6)
 
+        self._mode_cards = (single_card, playlist_card)
         _refresh_mode()
         self._refresh_path_fields()
 
@@ -876,6 +989,7 @@ class App:
 
     def _build_now_playing(self, parent, CARD, FG, DIM, BTN_BG, ACC):
         card = tk.Frame(parent, bg=CARD, padx=8, pady=10)
+        self.np_card = card
         round_corners(card)
         card.pack(fill="x", padx=24, pady=(10, 0))
         head = tk.Frame(card, bg=CARD)
@@ -883,7 +997,7 @@ class App:
         tk.Label(head, text="Now playing", bg=CARD, fg=FG,
                  font=("Segoe UI", 10, "bold")).pack(side="left")
         self.np_badge = RoundButton(head, text="Off", font=("Segoe UI", 8, "bold"), padx=8,
-                                    pady=1, border=0, radius=RADIUS_SMALL)
+                                    pady=1, border=0, radius=RADIUS)
         self.np_badge.pack(side="right")
         self.np_title_var = tk.StringVar(value="")
         self.np_title = MarqueeLabel(card, self.np_title_var, width_chars=48, bg=CARD, fg=FG,
@@ -1035,6 +1149,7 @@ class App:
         if self._np_drag is None:
             self.np_detail.config(text=now.detail)
         self._draw_np_bar()
+        self._refresh_play_now()
         if self._tray_menu is not None and self._tray_menu.is_open:
             self._tray_menu.update_header(now.menu_head, now.menu_line, now.kind)
         tray = self.tray
@@ -1103,7 +1218,7 @@ class App:
     def _path_field(self, parent, var, on_click, bg, fg, width_chars=22):
         """File/folder name (scrolls if too long); click to choose, hover for the full path."""
         field = MarqueeLabel(parent, var, width_chars=width_chars, bg=bg, fg=fg,
-                             on_click=on_click, radius=RADIUS_CONTROL)
+                             on_click=on_click, radius=RADIUS)
         field.bind("<Enter>", lambda e: self._show_path_tip(field), add="+")
         field.bind("<Leave>", lambda e: self._hide_path_tip(), add="+")
         return field
@@ -1143,13 +1258,17 @@ class App:
         card = tk.Frame(parent, bg=CARD, padx=16, pady=12)
         round_corners(card)
         card.pack(fill="both", padx=24, pady=12, expand=True)
+        self.exclude_card = card
+        # Its top and bottom follow the Player tab's boxes (_align_exclude_card).
+        for widget in (self.tab_main, self.np_card, *self._mode_cards):
+            widget.bind("<Configure>", self._align_exclude_card_soon, add="+")
 
         tk.Label(card, text="Exclude Apps", bg=CARD, fg=FG,
                  font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 2))
         tk.Label(card, text="Sound from these apps will be ignored by Silence Player.",
                  bg=CARD, fg=DIM, font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 8))
 
-        list_frame = round_box(card, BTN_BG, padx=4, pady=4)
+        list_frame = round_box(card, BTN_BG, padx=6, pady=6)
         list_frame.pack(fill="both", expand=True)
 
         scrollbar = RoundScrollbar(list_frame)
@@ -1231,6 +1350,31 @@ class App:
         self._playing_shown = None
         self._update_playing_now([])          # its chip goes away at once
         return True
+
+    def _align_exclude_card_soon(self, event=None):
+        if not self._align_pending:
+            self._align_pending = True
+            self.root.after_idle(self._align_exclude_card)
+
+    def _align_exclude_card(self):
+        """Line the Exclude Apps box up with the Player tab: its top with the
+        Now playing card, its bottom with the last card (Ambient Sound File or
+        Playlist), so nothing jumps when switching tabs. Measured on the PC,
+        since the cards' heights depend on Windows' fonts. (Both tabs share one
+        place, so their coordinates match.)"""
+        self._align_pending = False
+        shown = [c for c in self._mode_cards if c.winfo_manager() == "pack"]
+        if not shown or self.tab_main.winfo_height() <= 1:
+            return
+        last = shown[0]
+        top = self.np_card.winfo_y()
+        bottom = self.tab_main.winfo_height() - (last.winfo_y() + last.winfo_height())
+        if top < 0 or bottom < 0:
+            return
+        pady = (top, bottom)
+        if self._exclude_pady != pady:
+            self._exclude_pady = pady
+            self.exclude_card.pack_configure(pady=pady)
 
     def _on_tab_changed(self, tab):
         # Scrolling names only move while their tab is in front.
@@ -1332,14 +1476,14 @@ class App:
 
         tk.Label(card,
                  text="Some apps listen to your PC's sound and show a fake level in\n"
-                      "the Windows mixer (Discord while streaming, SignalRGB,\n"
-                      "Wallpaper Engine). For the apps below, Silence Player checks\n"
+                      "the Windows mixer (Discord while streaming, OBS, Wallpaper\n"
+                      "Engine). For the apps below, Silence Player checks\n"
                       "whether they really make sound, and ignores them when\n"
                       "they're only reacting to your ambient sound.",
                  bg=CARD, fg=DIM, font=("Segoe UI", 9),
                  justify="left").pack(anchor="w", pady=(6, 6))
 
-        list_frame = round_box(card, BTN_BG, padx=4, pady=4)
+        list_frame = round_box(card, BTN_BG, padx=6, pady=6)
         list_frame.pack(fill="x")
         scrollbar = RoundScrollbar(list_frame)
         scrollbar.pack(side="right", fill="y", pady=4)
@@ -1486,16 +1630,31 @@ class App:
             if self.mode_var.get() == "single" and self.player.switch_single(path):
                 self.set_status(f"Switching to {display_name(path)}...")
 
+    SHUFFLE_LOCKED = "Shuffle only works with Loop Playlist."
+
+    def _update_shuffle_state(self):
+        """Shuffle is greyed out with Loop Song and Stop, where it does nothing
+        (one song repeats, or playback ends after it). It keeps its setting."""
+        usable = self.playlist_loop_var.get() == "loop_playlist"
+        self.shuffle_switch.config(state="normal" if usable else "disabled")
+        self.shuffle_label.config(fg=theme.LABEL if usable else theme.DISABLED)
+
+    def _shuffle_locked_hint(self, event=None):
+        if self.shuffle_switch.cget("state") == "disabled":
+            self.show_hint(self.SHUFFLE_LOCKED, self.shuffle_switch)
+
     PLAYLIST_LOCKED = "Stop Monitoring to change the playlist."
     MODE_LOCKED = "Stop Monitoring to change the mode."
 
     def _mode_locked_hint(self, val):
         if self.monitoring and self.mode_var.get() != val:
-            self.set_status(self.MODE_LOCKED)
+            x, _y = self.mode_pill.center_of(val)
+            self.show_hint(self.MODE_LOCKED, self.mode_pill, x)
 
     def _playlist_locked_hint(self, event=None):
         if self.monitoring:
-            self.set_status(self.PLAYLIST_LOCKED)
+            widget = event.widget if event is not None else self.playlist_browse_btn
+            self.show_hint(self.PLAYLIST_LOCKED, widget)
 
     def _browse_playlist(self):
         # The playlist can't change under a running monitor: stop it first.
@@ -1552,7 +1711,31 @@ class App:
 
     # ── monitoring ──
 
+    def _play_now_available(self, now=None):
+        """Play Now is offered while monitoring is on and the ambient sound
+        isn't playing: waiting for silence, or stopped because another app
+        started playing."""
+        now = now if now is not None else self._now
+        return bool(self.monitoring and now is not None and now.kind == "waiting")
+
+    def _refresh_play_now(self):
+        btn = self.play_now_btn
+        shown = bool(btn.winfo_manager())
+        if self._play_now_available() and not shown:
+            btn.pack(side="left", padx=6, before=self.start_btn)
+        elif not self._play_now_available() and shown:
+            btn.pack_forget()
+
+    def _play_now(self):
+        if not self._play_now_available():
+            return
+        if self.monitor.play_now():
+            log.info("Play Now clicked")
+            self.set_status("Starting the ambient sound...")
+
     def _set_monitoring_ui(self, on):
+        if self._hint_after is not None:
+            self._end_hint()
         if on:
             self.start_btn.config(text="Stop Monitoring", fg=theme.ERROR)
         else:
@@ -1560,6 +1743,8 @@ class App:
         self.playlist_browse_btn.config(state="disabled" if on else "normal",
                                         cursor="arrow" if on else "hand2")
         self._style_mode_buttons()
+        self._refresh_now_playing_once()        # Play Now and the card follow at once
+        self._refresh_play_now()
         self._refresh_tray_menu()
 
     def _start_monitoring(self):

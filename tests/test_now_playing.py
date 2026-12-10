@@ -64,7 +64,7 @@ def test_other_audio_playing(appmod, cfg):
 
 def test_monitoring_off(appmod, cfg):
     np = describe(appmod, cfg, "playing", monitoring=False)
-    assert (np.badge, np.kind, np.detail) == ("Off", "off", "Monitoring is off")
+    assert (np.badge, np.kind, np.detail) == ("Off", "off", "")   # the status bar says it
 
 
 def test_no_file_chosen(appmod, make_config):
@@ -470,17 +470,17 @@ def test_sliders_move_in_steps(appmod, root, cfg_path, fast_timing, monkeypatch)
 
 def test_volume_never_goes_to_zero(appmod, root, cfg_path, fast_timing):
     import json
-    assert appmod.snap_to_step(0, 5, lowest=5) == 5
-    assert appmod.snap_to_step(2, 5, lowest=5) == 5
-    assert appmod.snap_to_step(8, 5, lowest=5) == 10
-    cfg_path.write_text(json.dumps({"max_volume": 0}))     # saved by an older version
+    assert appmod.snap_to_step(0, 5, lowest=10) == 10
+    assert appmod.snap_to_step(7, 5, lowest=10) == 10
+    assert appmod.snap_to_step(13, 5, lowest=10) == 15
+    cfg_path.write_text(json.dumps({"max_volume": 5}))     # allowed until 1.4.2
     a = make_app(appmod, root)
-    assert a.config["max_volume"] == 5 and a.np_vol_label.cget("text") == "5%"
+    assert a.config["max_volume"] == 10 and a.np_vol_label.cget("text") == "10%"
     a.np_vol.set(30)
     pump(root, 0.05)
     a.np_vol.set(0)                                         # dragged all the way left
     pump(root, 0.05)
-    assert a.config["max_volume"] == 5 and a.np_vol.get() == 5
+    assert a.config["max_volume"] == 10 and a.np_vol.get() == 10
     a.monitor.stop(wait=True)
 
 
@@ -500,4 +500,55 @@ def test_browse_switches_the_playing_file_in_single_mode(appmod, root, cfg_path,
     a.mode_var.set("playlist")             # only Single File mode switches
     a._browse_mp3()
     assert switched == ["C:/Music/waves.opus"]
+    a.monitor.stop(wait=True)
+
+
+def test_play_now_button_and_tray_item(appmod, root, cfg_path, tmp_path, fast_timing):
+    """Play Now: only while monitoring is on and the ambient sound isn't playing."""
+    import json
+    song = tmp_path / "rain.mp3"
+    song.write_bytes(b"")
+    cfg_path.write_text(json.dumps({"mp3_path": str(song), "silence_seconds": 600}))
+    a = make_app(appmod, root)
+    a._show_window()
+    asked = []
+    a.monitor.play_now = lambda: asked.append(True) or True
+
+    def tray_texts():
+        a._open_tray_menu(at=(100, 100))
+        pump(root, 0.05)
+        texts = [l.cget("text") for l in _labels(a._tray_menu.win)]
+        a._tray_menu.close()
+        return texts
+
+    assert a.monitoring                      # a playable file starts monitoring
+    pump(root, 0.6)
+    assert a._now.kind == "waiting"
+    assert a.play_now_btn.winfo_manager() == "pack"
+    btns = [w for w in a.start_btn.master.pack_slaves()]
+    assert btns.index(a.play_now_btn) == btns.index(a.start_btn) - 1   # left of it
+    texts = tray_texts()
+    assert texts.index("Play Now") == texts.index("Stop Monitoring") - 1  # above it
+
+    a.play_now_btn.invoke()
+    assert asked == [True]
+
+    a.monitor.info = appmod.MonitorInfo("playing")          # it plays: no Play Now
+    a.player.track_info = lambda: appmod.TrackInfo(str(song), 1, 2)
+    pump(root, 0.6)
+    assert not a.play_now_btn.winfo_manager()
+    assert "Play Now" not in tray_texts()
+
+    a.player.track_info = lambda: None                      # stopped by another app
+    a.monitor.info = appmod.MonitorInfo("audio", apps=("spotify.exe",))
+    pump(root, 0.6)
+    assert a.play_now_btn.winfo_manager() == "pack"
+
+    a._toggle_monitoring()                                  # monitoring off: hidden
+    pump(root, 0.1)
+    assert not a.play_now_btn.winfo_manager()
+    assert "Play Now" not in tray_texts()
+    a._play_now()
+    assert asked == [True]
+    a.player.stop(wait=True, timeout=3)
     a.monitor.stop(wait=True)

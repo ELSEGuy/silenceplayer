@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
 from typing import NamedTuple
 
-from .config import fade_seconds, runtime_settings
+from .config import NO_FADE_SECONDS, fade_seconds, runtime_settings
 from .logs import log, log_throttled
 from .paths import BUNDLE_DIR
 from .sources import (
     SUPPORTED_LABEL,
+    PlaylistOrder,
     ResumeState,
     collect_playlist,
     plan_playlist_start,
@@ -27,6 +29,61 @@ os.environ["PYTHON_VLC_LIB_PATH"] = os.path.join(BUNDLE_DIR, "libvlc.dll")
 os.environ["PYTHON_VLC_MODULE_PATH"] = os.path.join(BUNDLE_DIR, "plugins")
 
 import vlc  # noqa: E402
+
+# ── fade curve ───────────────────────────────────────────────────────────────
+#
+# Every volume change follows an S-curve in decibels (a raised cosine in the
+# log domain): hearing is roughly logarithmic, so equal steps in dB sound like
+# equal steps, and the S shape starts and arrives with zero slope (no jump at
+# the start, no audible "landing" at the end). A fade to or from silence runs
+# to FADE_RANGE_DB below the louder end (about the threshold of silence) and
+# only then to exact 0.
+#
+# Volumes here are on VLC's 0-100 scale, which Windows (and VLC) turn into
+# amplitude = (volume / 100) ** 3, i.e. 60 dB per decade of the volume value.
+
+FADE_RANGE_DB = 60.0
+
+
+def volume_to_db(vol):
+    """dB (amplitude, 0 = full) of a 0-100 volume; None for silence."""
+    return 60.0 * math.log10(vol / 100.0) if vol > 0 else None
+
+
+def db_to_volume(db):
+    return 100.0 * 10 ** (db / 60.0)
+
+
+def fade_volume(begin, target, x):
+    """Volume at fraction `x` (0-1) of a fade from `begin` to `target`."""
+    if x >= 1.0:
+        return float(target)
+    if x <= 0.0 or begin == target:
+        return float(begin)
+    g0, g1 = volume_to_db(begin), volume_to_db(target)
+    if g0 is None and g1 is None:
+        return 0.0
+    if g0 is None:
+        g0 = g1 - FADE_RANGE_DB
+    if g1 is None:
+        g1 = g0 - FADE_RANGE_DB
+    s = (1.0 - math.cos(math.pi * x)) / 2.0
+    return db_to_volume(g0 + (g1 - g0) * s)
+
+
+def shuffle_applies(config):
+    """Shuffle only means something with Loop Playlist: Loop Song repeats one
+    song and Stop ends after it (the window greys the switch out then)."""
+    return (config.get("playlist_shuffle", False) is True
+            and config.get("playlist_loop_mode", "loop_playlist") == "loop_playlist")
+
+
+def end_fade_factor(remaining, secs):
+    """End-of-file fade layer with `remaining` seconds left of a `secs` long
+    fade: the same S-curve, from 1 (no effect) down to 0 at the end."""
+    if secs <= 0 or remaining >= secs:
+        return 1.0
+    return fade_volume(100.0, 0.0, 1.0 - max(0.0, remaining) / secs) / 100.0
 
 
 class _SessionVolume:
@@ -43,52 +100,96 @@ class _SessionVolume:
     with level = volume³), so calling it directly gives identical loudness,
     applied instantly. Falls back to VLC when the session can't be found
     (before the first stream exists, or if pycaw fails).
+
+    The control belongs to the audio session on one output device. When
+    Windows' output device is switched, VLC moves its stream to the new device
+    and that is a new session, while the old control still accepts volume
+    changes without an error. So the sessions are looked up again regularly
+    (set() and sync()) and a session that shows up is given the current level.
     """
 
-    LOOKUP_INTERVAL = 0.1
+    LOOKUP_INTERVAL = 0.1       # never look up more often than this
+    REFRESH_SECONDS = 1.0       # set() looks the sessions up again after this long
+    SYNC_SECONDS = 2.0          # sync() looks them up this often
 
     def __init__(self, pid=None, sessions_source=None):
         self._pid = pid or os.getpid()
         self._sessions_source = sessions_source or (lambda: list_sessions())
         self._controls = []
+        self._known = set()               # identifiers of the sessions in _controls
+        self._level = None                # last level given (0-1), None before the first
         self._last_lookup = float("-inf")
+        self._last_sync = float("-inf")
         self._lock = threading.Lock()
 
     def refresh(self):
+        """The audio stream was (re)opened: look the sessions up again now."""
         with self._lock:
             self._last_lookup = float("-inf")
-            if not self._controls:
-                self._lookup_locked()
+            self._lookup_locked()
 
-    def _lookup_locked(self):
+    def sync(self):
+        """Called regularly while playing: if the sound moved to another output
+        device (a new session), give that session the current volume, so a
+        ducked or quiet level doesn't jump back to full when nothing is
+        changing the volume."""
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last_sync < self.SYNC_SECONDS:
+                return
+            self._last_sync = now
+            self._lookup_locked()
+
+    @staticmethod
+    def _session_key(session, index):
+        try:
+            return session.InstanceIdentifier       # includes the output device
+        except Exception:
+            return ("position", index)
+
+    def _lookup_locked(self, apply_level=True):
         now = time.monotonic()
         if now - self._last_lookup < self.LOOKUP_INTERVAL:
             return
         self._last_lookup = now
-        controls = []
+        found = {}
         try:
             for session in self._sessions_source():
                 try:
                     if session.ProcessId == self._pid:
-                        controls.append(session.SimpleAudioVolume)
+                        found[self._session_key(session, len(found))] = session.SimpleAudioVolume
                 except Exception:
                     continue
         except Exception:
+            # Couldn't look: keep what we have rather than lose a working control.
             log_throttled("session_volume_lookup", logging.WARNING,
                           "Could not list audio sessions for volume control", exc_info=True)
-        if controls and not self._controls:
+            return
+        if found and not self._controls:
             log.info("Using Windows mixer volume for fades (%d session%s)",
-                     len(controls), "s" if len(controls) != 1 else "")
-        self._controls = controls
+                     len(found), "s" if len(found) != 1 else "")
+        elif set(found) - self._known and self._known:
+            log.info("Audio output changed; mixer volume now follows %d session%s",
+                     len(found), "s" if len(found) != 1 else "")
+        for key, control in found.items():
+            if apply_level and key not in self._known and self._level is not None:
+                try:
+                    control.SetMasterVolume(self._level, None)
+                except Exception:
+                    log_throttled("session_volume_set", logging.WARNING,
+                                  "Setting Windows mixer volume failed", exc_info=True)
+        self._known = set(found)
+        self._controls = list(found.values())
 
     def set(self, percent):
         """Set volume (0-100, VLC scale). Returns False if not possible right now."""
         level = max(0.0, min(1.0, percent / 100.0)) ** 3
         with self._lock:
+            self._level = level
+            if not self._controls or time.monotonic() - self._last_lookup >= self.REFRESH_SECONDS:
+                self._lookup_locked(apply_level=False)      # the loop below sets every control
             if not self._controls:
-                self._lookup_locked()
-                if not self._controls:
-                    return False
+                return False
             try:
                 for control in self._controls:
                     control.SetMasterVolume(level, None)
@@ -98,6 +199,7 @@ class _SessionVolume:
                               "Setting Windows mixer volume failed; using VLC volume",
                               exc_info=True)
                 self._controls = []
+                self._known = set()
                 return False
 
 
@@ -125,6 +227,7 @@ class _PlaybackSession:
         self.error = None
         self.paused = False                   # paused by the user (tray menu)
         self.switch_to = None                 # single mode: file picked while playing
+        self.jumped_to = None                 # (ms, when) of a seek, for the end fade
 
 
 class AmbientPlayer:
@@ -141,9 +244,16 @@ class AmbientPlayer:
         fades can't fight each other.
     """
 
-    FADE_STEPS        = 50
+    # Fade lengths. Every start and end of a file uses the Fade setting
+    # (config.FADE_SECONDS, 4 s, Apple Music's default crossfade): the first
+    # start, the next playlist song, a file starting over, and the fade-out
+    # before each of them. With Fade off these are all instant except the
+    # duck, pause and seek, which never jump.
+    STOP_FADE_SECONDS  = 1.0    # stopping: another app wants to be heard
+    UNDUCK_SECONDS     = 3.0    # back up after a duck: slower than going down
+    STEP_SECONDS       = 0.02   # the volume is updated 50 times a second
     DUCK_STEPS        = 20
-    DUCK_STEP_SECONDS = 0.05
+    DUCK_STEP_SECONDS = 0.05    # duck: DUCK_STEPS x DUCK_STEP_SECONDS = 1 s
     LOAD_TIMEOUT      = 5.0
     AUDIO_START_TIMEOUT = 3.0   # max wait for sound to actually begin before fading in
     POLL_SECONDS      = 0.3
@@ -154,7 +264,13 @@ class AmbientPlayer:
         self._session = None
         self._ramp_gen = 0
         self._resume = None
-        self._applied_vol = 0       # last volume we gave VLC
+        self._applied_vol = 0.0     # last volume we gave VLC
+        self._seek_to = None        # where a seek jumps once its dip has faded out
+        # End-of-file fade: a second volume layer, on top of every other fade,
+        # that brings the sound down over the file's last seconds (see
+        # _wait_for_track_end). 1.0 = no effect.
+        self._end_factor = 1.0
+        self._end_info = None       # (length ms, fade s) of the file now playing
         self._target_vol = 0        # where volume should settle (max or ducked)
         self._closed = False
         self.last_error = None
@@ -208,7 +324,9 @@ class AmbientPlayer:
 
     # ── user controls (Now playing card) ──
 
-    PAUSE_FADE_SECONDS = 0.25
+    PAUSE_FADE_SECONDS = 0.2    # pause: quick but no click
+    RESUME_FADE_SECONDS = 0.1
+    SEEK_FADE_SECONDS = (0.15, 0.1)   # out before the jump, in after it
     LEVEL_SECONDS = 0.25
 
     def _controllable(self):
@@ -229,7 +347,7 @@ class AmbientPlayer:
         log.info("Paused by the user")
 
         def run():
-            if self._ramp(gen, 0, self.PAUSE_FADE_SECONDS, 5, abort_event=s.stop_event):
+            if self._ramp(gen, 0, self.PAUSE_FADE_SECONDS, abort_event=s.stop_event):
                 with self._lock:
                     if s.paused and not s.stop_event.is_set():
                         try:
@@ -254,7 +372,7 @@ class AmbientPlayer:
                 log.warning("VLC resume failed", exc_info=True)
             target = self._target_vol
         log.info("Resumed by the user")
-        threading.Thread(target=self._ramp, args=(gen, target, self.PAUSE_FADE_SECONDS, 5),
+        threading.Thread(target=self._ramp, args=(gen, target, self.RESUME_FADE_SECONDS),
                          kwargs={"abort_event": s.stop_event, "start": 0},
                          daemon=True, name="Resume").start()
         return True
@@ -263,7 +381,9 @@ class AmbientPlayer:
         return self.resume() if self.paused else self.pause()
 
     def seek(self, seconds):
-        """Jump to `seconds` in the current track (clamped). Returns True if it did."""
+        """Jump to `seconds` in the current track (clamped). Returns True if it
+        did. While audible, the sound dips out for a moment around the jump (as
+        Spotify does) instead of cutting from one spot to the other."""
         with self._lock:
             s = self._controllable()
             if s is None:
@@ -273,11 +393,48 @@ class AmbientPlayer:
                 ms = max(0, int(seconds * 1000))
                 if length_ms > 0:
                     ms = min(ms, max(0, length_ms - 500))
-                self.media_player.set_time(ms)
             except Exception:
                 log.warning("VLC seek failed", exc_info=True)
                 return False
+            if s.paused or self._applied_vol <= 0:
+                return self._jump(ms)
+            self._seek_to = ms
+            gen = self._new_ramp()
+        threading.Thread(target=self._seek_with_dip, args=(s, gen),
+                         daemon=True, name="Seek").start()
         return True
+
+    def _jump(self, ms):
+        try:
+            self.media_player.set_time(ms)
+        except Exception:
+            log.warning("VLC seek failed", exc_info=True)
+            return False
+        # The end fade follows the new position at once (we're silent now).
+        s = self._session
+        if s is not None:
+            s.jumped_to = (ms, time.monotonic())
+        if self._end_info is not None:
+            length, secs = self._end_info
+            remaining = (length - ms) / 1000.0
+            self._set_end_factor(end_fade_factor(remaining, secs)
+                                 if secs > 0 and remaining <= secs else 1.0)
+        return True
+
+    def _seek_with_dip(self, s, gen):
+        out_secs, in_secs = self.SEEK_FADE_SECONDS
+        faded = self._ramp(gen, 0, out_secs, abort_event=s.stop_event)
+        with self._lock:
+            ms, self._seek_to = self._seek_to, None
+            if s.stop_event.is_set():
+                return
+            if ms is not None:          # (a newer seek may already have jumped)
+                self._jump(ms)
+            if not faded or gen != self._ramp_gen:
+                return                  # a newer seek, a pause or a duck took over
+            gen = self._new_ramp()
+            target = self._target_vol
+        self._ramp(gen, target, in_secs, abort_event=s.stop_event, start=0)
 
     def set_level(self, target_vol):
         """Change the volume now (Max Volume or duck level changed while playing).
@@ -291,7 +448,7 @@ class AmbientPlayer:
             if s.paused:
                 self._target_vol = max(0, min(100, target_vol))
                 return
-        self._start_level_ramp(target_vol, self.LEVEL_SECONDS, 5, "level")
+        self._start_level_ramp(target_vol, self.LEVEL_SECONDS, "level")
 
     SWITCH_FADE_SECONDS = 1.0   # fade out, then in, when the file is changed
 
@@ -321,17 +478,34 @@ class AmbientPlayer:
             return self._resume
 
     def _get_fade_secs(self):
+        """Fade-in when the ambient sound starts (the Fade setting)."""
         return fade_seconds(self.app.config)
+
+    def _fade_or_instant(self, secs):
+        """`secs`, or no fade when the Fade setting is off."""
+        return secs if self.app.config.get("fade_enabled", True) is not False else NO_FADE_SECONDS
 
     # ── VLC helpers ──
 
     def _set_volume(self, vol_percent):
-        vol = max(0, min(100, int(vol_percent)))
+        # Kept as a float for the Windows mixer, which takes any level: whole
+        # percent steps would be up to 1 dB apart in the middle of a fade.
+        vol = max(0.0, min(100.0, float(vol_percent)))
         self._applied_vol = vol
+        self._output(vol * self._end_factor)
+
+    def _set_end_factor(self, factor):
+        """The end-of-file fade layer (0-1, on the volume scale: multiplying
+        the volume adds the factor's dB). Caller holds the lock."""
+        if factor != self._end_factor:
+            self._end_factor = factor
+            self._output(self._applied_vol * factor)
+
+    def _output(self, vol):
         if self._session_volume.set(vol):
             return
         try:
-            self.media_player.audio_set_volume(vol)
+            self.media_player.audio_set_volume(int(round(vol)))
         except Exception:
             log_throttled("vlc_volume", logging.WARNING, "VLC audio_set_volume failed",
                           exc_info=True)
@@ -357,12 +531,16 @@ class AmbientPlayer:
             self._ramp_gen += 1
             return self._ramp_gen
 
-    def _ramp(self, gen, target, secs, steps, abort_event=None, start=None,
+    def _ramp(self, gen, target, secs, abort_event=None, start=None,
               stop_when_not_playing=False):
-        """Move volume to `target` over `secs`. Returns False if superseded/aborted."""
+        """Move volume to `target` over `secs` along the fade curve
+        (fade_volume), updating every STEP_SECONDS. Returns False if
+        superseded/aborted."""
         with self._lock:
             begin = self._applied_vol if start is None else start
-        step_time = secs / steps if steps else 0
+        steps = max(1, round(secs / self.STEP_SECONDS)) if secs > 0 else 1
+        step_time = secs / steps if secs > 0 else 0.0
+        t0 = time.monotonic()
         for i in range(1, steps + 1):
             with self._lock:
                 if gen != self._ramp_gen:
@@ -371,12 +549,14 @@ class AmbientPlayer:
                     return False
                 if stop_when_not_playing and not self._is_playing():
                     return True
-                self._set_volume(begin + (target - begin) * (i / steps))
-            if step_time > 0:
-                time.sleep(step_time)
+                self._set_volume(fade_volume(begin, target, i / steps))
+            if step_time > 0 and i < steps:
+                # Step i+1 is due at t0 + i * step_time: timed on the clock, so
+                # slow steps don't stretch the fade.
+                time.sleep(max(0.0, t0 + i * step_time - time.monotonic()))
         return True
 
-    def _start_level_ramp(self, target_vol, secs, steps, what):
+    def _start_level_ramp(self, target_vol, secs, what):
         with self._lock:
             s = self._session
             if s is None or s.finished or s.stop_event.is_set():
@@ -388,16 +568,15 @@ class AmbientPlayer:
                 return   # resume() fades to the new target
             gen = self._new_ramp()
         threading.Thread(target=self._ramp,
-                         args=(gen, target_vol, secs, steps),
+                         args=(gen, target_vol, secs),
                          kwargs={"abort_event": s.stop_event},
                          daemon=True, name=f"Volume-{what}").start()
 
     def duck(self, target_vol):
-        self._start_level_ramp(target_vol, self.DUCK_STEPS * self.DUCK_STEP_SECONDS,
-                               self.DUCK_STEPS, "duck")
+        self._start_level_ramp(target_vol, self.DUCK_STEPS * self.DUCK_STEP_SECONDS, "duck")
 
     def unduck(self, target_vol):
-        self._start_level_ramp(target_vol, self._get_fade_secs(), self.FADE_STEPS, "unduck")
+        self._start_level_ramp(target_vol, self._fade_or_instant(self.UNDUCK_SECONDS), "unduck")
 
     # ── play / stop ──
 
@@ -436,12 +615,12 @@ class AmbientPlayer:
                 s = _PlaybackSession("single", path)
                 start_pos = plan_single_start(path, resume)
                 s.current_path, s.current_index, s.pending_pos = path, 0, start_pos
-                target, args = self._run_single, (s, path, max_vol,
-                                                  config.get("single_loop_mode", "loop"))
+                target, args = self._run_single, (s, path, max_vol)
             else:
                 folder = config["playlist_folder"]
                 s = _PlaybackSession("playlist", folder)
-                index, start_pos = plan_playlist_start(folder, files, resume)
+                index, start_pos = plan_playlist_start(folder, files, resume,
+                                                       shuffle=shuffle_applies(config))
                 s.current_path, s.current_index, s.pending_pos = files[index], index, start_pos
                 target, args = self._run_playlist, (s, files, index, start_pos, max_vol)
 
@@ -522,7 +701,7 @@ class AmbientPlayer:
                 if s.ever_started:
                     if s.stop_event.is_set():
                         gen = self._new_ramp()
-                        self._ramp(gen, 0, self._get_fade_secs(), self.FADE_STEPS,
+                        self._ramp(gen, 0, self._fade_or_instant(self.STOP_FADE_SECONDS),
                                    stop_when_not_playing=True)
                     self._media_stop()
             except Exception:
@@ -634,6 +813,7 @@ class AmbientPlayer:
             s.track_started.clear()
             s.current_path, s.current_index, s.pending_pos = path, index, start_pos
             self._new_ramp()
+            self._end_factor, self._end_info = 1.0, None     # a new file: no end fade yet
             # Start silent when fading in (no blip at the old volume).
             self._set_volume(0 if fade else self._target_vol)
         if not self._load_and_play(s, path, start_pos, wait_for_audio=fade):
@@ -648,15 +828,71 @@ class AmbientPlayer:
             gen = self._new_ramp()
             target = self._target_vol
         self._ramp(gen, target, self._get_fade_secs() if fade_secs is None else fade_secs,
-                   self.FADE_STEPS, abort_event=s.stop_event, start=0)
+                   abort_event=s.stop_event, start=0)
         return not s.stop_event.is_set()
 
-    def _wait_for_track_end(self, s):
-        # A paused track is not finished: VLC reports "not playing" while paused.
-        # Also returns when the user picks another file (switch_single).
+    def _wait_for_track_end(self, s, end_fade=None):
+        """Wait for the file to finish, fading it out over its last seconds.
+
+        `end_fade()` gives the fade length (0 = none); it is asked again as the
+        end comes near, so a Fade setting changed meanwhile counts. The position
+        runs on a clock between VLC's position updates (which are coarse: every
+        0.3 s, and only every second for Opus), so the fade is as smooth as the
+        others. VLC is followed forward only: near the end of an Ogg file (Opus)
+        it reports 0 while the last second still plays (measured, VLC 3.0), so
+        a position going back is not believed. Our own seeks re-anchor it (_jump).
+        A paused track is not finished: VLC reports "not playing" while paused.
+        Also returns when the user picks another file (switch_single)."""
+        pos = vlc_seen = secs = None
+        at = time.monotonic()
         while (not s.stop_event.is_set() and s.switch_to is None
                and (self._is_playing() or s.paused)):
-            s.stop_event.wait(self.SWITCH_POLL_SECONDS if s.paused else self.POLL_SECONDS)
+            self._session_volume.sync()
+            now = time.monotonic()
+            if s.paused or end_fade is None:
+                at = now                       # paused: the position doesn't move
+                s.stop_event.wait(self.SWITCH_POLL_SECONDS if s.paused else self.POLL_SECONDS)
+                continue
+            with self._lock:
+                try:
+                    length = self.media_player.get_length() or 0
+                    vlc_ms = self.media_player.get_time()
+                except Exception:
+                    length, vlc_ms = 0, None
+                jumped, s.jumped_to = s.jumped_to, None
+            if length <= 0 or vlc_ms is None or vlc_ms < 0:
+                s.stop_event.wait(self.POLL_SECONDS)       # length not known (yet)
+                continue
+            if jumped is not None:
+                jump_ms, jump_at = jumped
+                pos = jump_ms + (now - jump_at) * 1000.0  # VLC plays on from the seek
+            elif pos is None:
+                pos = vlc_ms
+            else:
+                pos += (now - at) * 1000.0
+                if vlc_ms != vlc_seen and vlc_ms > pos:
+                    pos = vlc_ms                           # VLC is ahead: follow it
+            vlc_seen, at = vlc_ms, now
+            remaining = (length - pos) / 1000.0
+            if secs is None or remaining > secs + 1.0:
+                # Decided as the end comes near; at most a third of the file.
+                secs = min(max(0.0, end_fade()), length / 3000.0)
+            in_window = secs > 0 and remaining <= secs
+            with self._lock:
+                self._end_info = (length, secs)
+                self._set_end_factor(end_fade_factor(remaining, secs) if in_window else 1.0)
+            if in_window:
+                wait = self.STEP_SECONDS
+            else:
+                wait = max(self.STEP_SECONDS, min(self.POLL_SECONDS, remaining - secs - 0.05))
+            s.stop_event.wait(wait)
+
+    def _end_fade_secs(self):
+        """Length of the fade at the end of a file: the same as every fade-in
+        (the Fade setting), whether another play follows or not. 0 = none."""
+        if self.app.config.get("fade_enabled", True) is False:
+            return 0.0
+        return self._get_fade_secs()
 
     SWITCH_POLL_SECONDS = 0.1
 
@@ -670,7 +906,7 @@ class AmbientPlayer:
                 gen = self._new_ramp()
             # A duck or a volume change during the fade takes over the ramp:
             # take it back and keep fading out (the new level is kept for later).
-            if self._ramp(gen, 0, secs, 20, abort_event=s.stop_event):
+            if self._ramp(gen, 0, secs, abort_event=s.stop_event):
                 break
             if s.stop_event.is_set():
                 break
@@ -702,7 +938,12 @@ class AmbientPlayer:
             s.track_started.set()
         return True
 
-    def _run_single(self, s, path, max_vol, loop_mode):
+    def _run_single(self, s, path, max_vol):
+        def loops():
+            """Loop or Stop, read live: switching it while playing applies to
+            this play's end (the playlist's loop mode works the same way)."""
+            return self.app.config.get("single_loop_mode", "loop") != "stop"
+
         with self._lock:
             self._target_vol = max_vol
         if not self._start_track(s, path, s.pending_pos, 0, fade=True):
@@ -711,7 +952,7 @@ class AmbientPlayer:
                 self.app.set_status(s.error)
             return
         while not s.stop_event.is_set():
-            self._wait_for_track_end(s)
+            self._wait_for_track_end(s, self._end_fade_secs)
             if s.stop_event.is_set():
                 return
             with self._lock:
@@ -724,9 +965,14 @@ class AmbientPlayer:
                         self.app.set_status(s.error)
                     return
                 continue
-            if loop_mode != "loop":
+            if not loops():
                 return
-            if not self._start_track(s, path, 0.0, 0, fade=False):
+            # Starting over: fades back in as long as the end faded out.
+            with self._lock:
+                info = self._end_info
+            restart_fade = info[1] if info is not None else self._end_fade_secs()
+            if not self._start_track(s, path, 0.0, 0, fade=restart_fade > 0,
+                                     fade_secs=restart_fade or None):
                 if not s.stop_event.is_set():
                     s.error = f"Could not play {os.path.basename(path)} — the file may have been moved or deleted."
                     self.app.set_status(s.error)
@@ -735,16 +981,20 @@ class AmbientPlayer:
     def _run_playlist(self, s, files, index, start_pos, max_vol):
         with self._lock:
             self._target_vol = max_vol
+        order = PlaylistOrder(len(files))
+        last = index
         failures = 0
         while not s.stop_event.is_set():
             loop_mode = self.app.config.get("playlist_loop_mode", "loop_playlist")
-            if index >= len(files):
+            if index is None:                       # the end of the playlist
                 if loop_mode == "loop_playlist":
-                    index = 0
+                    index = order.new_round(last, self._shuffle())
                 else:
                     return
+            last = index
             path = files[index]
             self.app.set_status(f"Playing: {os.path.basename(path)}")
+            # Every song fades in like the first one (the Fade setting).
             if not self._start_track(s, path, start_pos, index, fade=True):
                 if s.stop_event.is_set():
                     return
@@ -753,12 +1003,12 @@ class AmbientPlayer:
                     s.error = "None of the files in the playlist could be played."
                     self.app.set_status(s.error)
                     return
-                index += 1
+                index = order.next(index, self._shuffle())
                 start_pos = 0.0
                 continue
             failures = 0
             start_pos = 0.0
-            self._wait_for_track_end(s)
+            self._wait_for_track_end(s, self._end_fade_secs)
             if s.stop_event.is_set():
                 return
             current_mode = self.app.config.get("playlist_loop_mode", "loop_playlist")
@@ -766,4 +1016,8 @@ class AmbientPlayer:
                 continue            # same index: the next iteration loads it once
             if current_mode == "stop":
                 return
-            index += 1
+            index = order.next(index, self._shuffle())
+
+    def _shuffle(self):
+        """Shuffle is read before every track, so switching it applies to the next one."""
+        return shuffle_applies(self.app.config)

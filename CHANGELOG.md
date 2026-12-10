@@ -1,5 +1,54 @@
 # Changelog
 
+## v1.4.2
+
+### Added
+- **Play Now.** While Silence Player waits for silence, or after another app
+  stopped the ambient sound, a Play Now button next to Stop Monitoring (and
+  in the tray menu) starts it right away. If another app is still playing,
+  the usual rule applies at once: it ducks, or with 0% stops again.
+- **Shuffle.** A Shuffle switch on the playlist card plays every song once in
+  random order, then starts a new order. It applies from the next song, also
+  while playing. It works with Loop Playlist and is greyed out with Loop Song
+  and Stop, where it would do nothing.
+
+### Changed
+- **Smoother fades.** Every fade now follows an S-curve in loudness (dB): the
+  sound creeps in and fades away with no jump at the start and no audible
+  landing at the end, updated 50 times a second. Each situation has its own
+  length: every file fades in over 4 s (Apple Music's default crossfade
+  length), stops over 1 s when another app starts playing, ducks in 1 s and
+  comes back up over 3 s; pause takes 0.2 s and resume 0.1 s.
+- **Every file fades in and out over 4 s**, loops included: the first start,
+  the next playlist song and a file starting over all fade in over 4 s, and
+  every file fades out over its last 4 s, whatever comes next. Short files
+  fade for at most a third of their length. With Fade off nothing changes:
+  no end fade, and the next song or a loop starts at once.
+- **Loop / Stop applies while playing** in Single File mode too, like the
+  playlist's loop modes: before, the switch only counted from the next start.
+- **Seeking dips out and back in** (0.15 s / 0.1 s) instead of cutting from
+  one spot to the other.
+- **New defaults** for a fresh install: Volume 50%, Silence Timeout 15 s,
+  Duck to 60%. FluentFlyout, iCUE and SignalRGB are excluded apps from the
+  start instead of being on the Mirroring Fix list. Saved settings are kept.
+- **The volume goes down to 10%**, not 5%. A saved 5% becomes 10%.
+- **One corner size everywhere.** Cards, lists, buttons, fields, tabs and the
+  badge all use the same rounded corner; anything too small for it has fully
+  round ends.
+- **"Stop Monitoring to change…" is easy to see.** Clicking the greyed-out
+  mode or playlist Browse button shows the reason in a small bubble next to
+  it and in yellow in the status bar, for 4 seconds. Before, the status bar
+  overwrote it within half a second.
+- The Now playing card no longer says "Monitoring is off"; the status bar
+  under the window already does.
+
+### Fixed
+- **Ducking after you switch the audio output.** After changing the output
+  device in Windows (speakers to headset, say), Silence Player could say
+  "ducked" while the ambient sound stayed at full volume: the volume change
+  went to the old device. It now follows the sound to the new device, also
+  while it is already ducked or at a lower Max Volume.
+
 ## v1.4.1
 
 Silence Player works exactly as in 1.4.0: this release tidies up the project

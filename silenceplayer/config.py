@@ -33,10 +33,12 @@ VALID_PLAYLIST_LOOP  = ("loop_song", "stop", "loop_playlist")
 # Apps on the Mirroring Fix list out of the box, grouped by the release that
 # added them. Existing configs get the newer groups added once (see
 # sanitize_config), so an app a user removed never comes back.
+# SignalRGB, iCUE and FluentFlyout were here until 1.4.2; they never play
+# anything worth stopping for, so they are now excluded apps by default
+# (DEFAULT_EXCLUDED_APPS). Configs that already have them keep them.
 MIRROR_DEFAULTS = [
     # v1: first set
     ["discord.exe",              # mirrors desktop audio while streaming
-     "signalrgb.exe",            # audio-reactive RGB lighting
      "wallpaper64.exe",          # Wallpaper Engine (audio-reactive wallpapers)
      "wallpaper32.exe"],
     # v2: capture/recording software (GitHub issue #1) and audio visualizers
@@ -44,15 +46,21 @@ MIRROR_DEFAULTS = [
      "streamlabs obs.exe",       # Streamlabs (older versions)
      "streamlabs desktop.exe",   # Streamlabs Desktop
      "medal.exe",                # Medal clip recorder
-     "rainmeter.exe",            # Rainmeter audio-visualizer skins
-     "icue.exe"],                # Corsair iCUE audio-reactive lighting
+     "rainmeter.exe"],           # Rainmeter audio-visualizer skins
     # v3: more streaming software and audio-reactive apps
     ["xsplit.core.exe",          # XSplit Broadcaster
      "xsplit.gamecaster.exe",    # XSplit Gamecaster (older)
      "lively.exe",               # Lively Wallpaper (audio-reactive wallpapers)
      "lively.playerwebview2.exe",   # Lively's wallpaper players
-     "lively.playercefsharp.exe",
-     "fluentflyout.exe"],        # FluentFlyout (media flyout / audio visualizer)
+     "lively.playercefsharp.exe"],
+]
+
+# Excluded out of the box (a fresh install): audio-reactive apps whose sound
+# Silence Player should never react to.
+DEFAULT_EXCLUDED_APPS = [
+    "fluentflyout.exe",          # FluentFlyout (media flyout / audio visualizer)
+    "icue.exe",                  # Corsair iCUE audio-reactive lighting
+    "signalrgb.exe",             # SignalRGB audio-reactive lighting
 ]
 
 
@@ -62,14 +70,15 @@ MIRROR_DEFAULTS_VERSION = len(MIRROR_DEFAULTS)
 DEFAULT_CONFIG = {
     "mp3_path": "",
     "playlist_folder": "",
-    "silence_seconds": 30,
-    "max_volume": 80,
+    "silence_seconds": 15,
+    "max_volume": 50,
     "fade_enabled": True,
-    "duck_percent": 0,
+    "duck_percent": 60,
     "mode": "single",
     "single_loop_mode": "loop",
     "playlist_loop_mode": "loop_playlist",
-    "excluded_apps": [],
+    "playlist_shuffle": False,
+    "excluded_apps": list(DEFAULT_EXCLUDED_APPS),
     "mirror_fix_enabled": True,
     "mirror_apps": [{"name": n, "enabled": True} for group in MIRROR_DEFAULTS for n in group],
     "mirror_defaults_version": MIRROR_DEFAULTS_VERSION,
@@ -192,6 +201,7 @@ _CONFIG_CHECKS = {
     "mode":               _coerce_choice(VALID_MODES),
     "single_loop_mode":   _coerce_choice(VALID_SINGLE_LOOP),
     "playlist_loop_mode": _coerce_choice(VALID_PLAYLIST_LOOP),
+    "playlist_shuffle":   _coerce_bool,
     "excluded_apps":      _coerce_app_list,
     "mirror_fix_enabled": _coerce_bool,
     "mirror_apps":        _coerce_mirror_apps,
@@ -322,7 +332,7 @@ class Settings(NamedTuple):
     mirror_apps: frozenset
 
 
-FADE_SECONDS    = 2.0
+FADE_SECONDS    = 4.0      # fade-in when the ambient sound starts (the Fade setting)
 
 
 NO_FADE_SECONDS = 0.01

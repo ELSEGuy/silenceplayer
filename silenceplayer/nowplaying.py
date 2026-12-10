@@ -84,7 +84,9 @@ def describe_now_playing(monitoring: bool, info: MonitorInfo | None,
                           "Waiting for silence", "Listening…")
 
     if not monitoring:
-        return NowPlaying("Off", "off", name, "Monitoring is off", None,
+        # The card shows only the file and the Off badge: the status bar under
+        # the window already says monitoring is off.
+        return NowPlaying("Off", "off", name, "", None,
                           tip("Monitoring is off"), "Monitoring is off",
                           "Monitoring is off", head(name))
     if info is None:                     # the monitor hasn't looked yet

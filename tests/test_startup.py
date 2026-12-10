@@ -157,10 +157,11 @@ def test_repair_leaves_a_windows_off_switch_alone(appmod, entry, reg, monkeypatc
 # ── Mirroring Fix defaults added in 1.4.0 ────────────────────────────────────
 
 NEW_APPS = {"xsplit.core.exe", "xsplit.gamecaster.exe", "lively.exe",
-            "lively.playerwebview2.exe", "lively.playercefsharp.exe", "fluentflyout.exe"}
+            "lively.playerwebview2.exe", "lively.playercefsharp.exe"}
+# (FluentFlyout was in this group until 1.4.2, when it became an excluded app.)
 
 
-def test_new_installs_include_xsplit_lively_and_fluentflyout(appmod):
+def test_new_installs_include_xsplit_and_lively(appmod):
     cfg, _ = appmod.sanitize_config({})
     assert appmod.enabled_mirror_apps(cfg) >= NEW_APPS
 

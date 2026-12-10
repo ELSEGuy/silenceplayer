@@ -43,6 +43,8 @@ class MarqueeLabel(tk.Canvas):
         self._width, self._height = width, height
         self._bg, self._var = bg, textvariable
         if radius:
+            self.PAD_X = 12        # room for the field's round ends
+        if radius:
             self._field = photo(self, width, height, bg, self._outer, radius)
             self.create_image(0, 0, anchor="nw", image=self._field)
         self._animate = animate

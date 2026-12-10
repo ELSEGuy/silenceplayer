@@ -59,8 +59,8 @@ def test_invalid_value_on_close_is_reverted(appmod, root, cfg_path, fast_timing)
     a.silence_var.set("abc")
     a._on_window_close()
     assert root.state() == "withdrawn"
-    assert a.silence_var.get() == "30"          # back to the value in use
-    assert a.config["silence_seconds"] == 30
+    assert a.silence_var.get() == "15"          # back to the value in use (the default)
+    assert a.config["silence_seconds"] == 15
     assert not cfg_path.exists()
     a.monitor.stop(wait=True)
 
@@ -375,6 +375,121 @@ def test_mode_is_locked_while_monitoring(appmod, root, cfg_path, tmp_path, fast_
     pill.invoke("single")
     assert a.config["mode"] == "single"
     a.player.stop(wait=True, timeout=3)
+    a.monitor.stop(wait=True)
+
+
+def test_locked_hint_is_visible_and_stays(appmod, root, cfg_path, tmp_path, fast_timing,
+                                          monkeypatch):
+    """Clicking a greyed-out control: a bubble next to it and a warning-coloured
+    status bar, both kept for a few seconds even though the monitor rewrites
+    the status bar twice a second."""
+    monkeypatch.setattr(appmod.App, "HINT_MS", 400)
+    song = tmp_path / "rain.mp3"
+    song.write_bytes(b"")
+    cfg_path.write_text(json.dumps({"mode": "single", "mp3_path": str(song)}))
+    a = make_app(appmod, root)
+    a._show_window()
+    pump(root, 0.1)
+    assert a.monitoring
+    pill = a.mode_pill
+    x, y = pill.center_of("playlist")
+    pill.event_generate("<ButtonPress-1>", x=x, y=y)
+    pill.event_generate("<ButtonRelease-1>", x=x, y=y)
+    pump(root, 0.05)
+    assert a.status_var.get() == a.MODE_LOCKED
+    assert a.status_label.cget("fg") == appmod.theme.WARNING
+    tip = a._hint_tip
+    assert tip is not None and tip.winfo_exists()
+    # just under the mode control, at the greyed-out choice
+    assert abs(tip.winfo_rooty() - (pill.winfo_rooty() + pill.winfo_height() + 6)) <= 2
+    middle = tip.winfo_rootx() + tip.winfo_width() / 2
+    assert abs(middle - (pill.winfo_rootx() + x)) <= 2 or tip.winfo_rootx() > root.winfo_rootx()
+
+    a.set_status("Silence detected... playing in 9s")       # the monitor, meanwhile
+    pump(root, 0.15)
+    assert a.status_var.get() == a.MODE_LOCKED, "the hint must not be overwritten"
+
+    pump(root, 0.4)                                           # HINT_MS later
+    assert a._hint_tip is None
+    assert a.status_var.get() == "Silence detected... playing in 9s"
+    assert a.status_label.cget("fg") == appmod.theme.LABEL
+
+    a._playlist_locked_hint()                                 # clicking elsewhere closes it
+    a._hint_shown_at -= 1
+    a.title_label.event_generate("<ButtonPress-1>")
+    pump(root, 0.05)
+    assert a._hint_tip is None
+    assert a.status_var.get() == a.PLAYLIST_LOCKED            # the status bar keeps it
+
+    a._toggle_monitoring()                                    # stopping makes it obsolete
+    assert a.status_var.get() == "Monitoring stopped."
+    assert a.status_label.cget("fg") == appmod.theme.LABEL
+    a.player.stop(wait=True, timeout=3)
+    a.monitor.stop(wait=True)
+
+
+def test_shuffle_switch_on_the_playlist_card(appmod, root, cfg_path, tmp_path, fast_timing):
+    folder = tmp_path / "ambient"
+    folder.mkdir()
+    (folder / "rain.mp3").write_bytes(b"")
+    cfg_path.write_text(json.dumps({"mode": "playlist", "playlist_folder": str(folder)}))
+    a = make_app(appmod, root)
+    assert a.monitoring                       # shuffle stays usable while monitoring
+    assert a.config["playlist_shuffle"] is False and a.shuffle_switch.get() is False
+    a.shuffle_switch.invoke()
+    assert a.config["playlist_shuffle"] is True
+    a._save_settings()
+    assert json.loads(cfg_path.read_text())["playlist_shuffle"] is True
+    a.player.stop(wait=True, timeout=3)
+    a.monitor.stop(wait=True)
+
+
+def test_shuffle_is_greyed_out_unless_loop_playlist(appmod, root, cfg_path, tmp_path,
+                                                   fast_timing):
+    folder = tmp_path / "ambient"
+    folder.mkdir()
+    (folder / "rain.mp3").write_bytes(b"")
+    cfg_path.write_text(json.dumps({"mode": "playlist", "playlist_folder": str(folder),
+                                    "playlist_shuffle": True, "playlist_loop_mode": "stop"}))
+    a = make_app(appmod, root)
+    a._show_window()
+    a.mode_pill.invoke("playlist")
+    pump(root, 0.1)
+    # Stop at start-up: greyed out, keeps its setting, a click says why
+    assert a.shuffle_switch.cget("state") == "disabled"
+    assert a.shuffle_label.cget("fg") == appmod.theme.DISABLED
+    a.shuffle_switch.invoke()
+    assert a.shuffle_switch.get() is True and a.config["playlist_shuffle"] is True
+    a._shuffle_locked_hint()
+    assert a.status_var.get() == a.SHUFFLE_LOCKED
+    # Loop Playlist: usable again, with the setting it had
+    a.playlist_loop_pill.invoke("loop_playlist")
+    assert a.shuffle_switch.cget("state") == "normal" and a.shuffle_switch.get() is True
+    assert a.shuffle_label.cget("fg") == appmod.theme.LABEL
+    a.shuffle_switch.invoke()
+    assert a.config["playlist_shuffle"] is False
+    # Loop Song: greyed out again
+    a.playlist_loop_pill.invoke("loop_song")
+    assert a.shuffle_switch.cget("state") == "disabled"
+    a.player.stop(wait=True, timeout=3)
+    a.monitor.stop(wait=True)
+
+
+def test_exclude_box_lines_up_with_the_player_boxes(appmod, root, cfg_path, fast_timing):
+    """Switching from Player to Exclude Apps: the box's top is where Now
+    playing starts and its bottom where the last card ends, in both modes."""
+    a = make_app(appmod, root)
+    a._show_window()
+    single, playlist = a._mode_cards
+    for mode, last in (("single", single), ("playlist", playlist)):
+        a.mode_pill.invoke(mode)
+        pump(root, 0.2)
+        box = a.exclude_card
+        assert box.winfo_y() == a.np_card.winfo_y()
+        assert box.winfo_y() + box.winfo_height() == last.winfo_y() + last.winfo_height()
+    # Shuffle doesn't make the playlist card taller than the Single one
+    assert playlist.winfo_height() == single.winfo_height()
+    assert a.shuffle_switch.winfo_ismapped()
     a.monitor.stop(wait=True)
 
 
