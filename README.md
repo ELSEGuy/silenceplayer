@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <strong>Silence Player</strong>
+  <strong>Sience Player</strong>
 </p>
 
 <p align="center">
@@ -29,12 +29,9 @@
 - 🌊 Optional fade in and fade out
 - 🦆 Duck ambient audio when external audio is detected
 - 🔁 Loop, stop, and playlist looping modes
-- 🚫 Exclude specific applications from audio detection (FluentFlyout, iCUE and SignalRGB are excluded out of the box)
+- 🚫 Exclude specific applications from audio detection
 - 💬 Mirroring Fix for Discord, Wallpaper Engine, OBS and more
 - 🖥️ Runs quietly in the Windows system tray, and can start with Windows
-- 🔔 Tells you when a new version is out
-- ▶️ Shows what's playing, in the window and on the tray icon
-- 💾 Saves your settings when you click Save Settings
 - 🎧 Supports MP3, M4A, OPUS, FLAC and MP4
 
 ## 💡 How it works
@@ -99,7 +96,6 @@ A larger **2.0 update** is planned with a complete UX/UI redesign and refreshed 
 - [ ] Refreshed visual identity
 - [ ] Improved settings experience
 - [ ] Cleaner application architecture
-- [ ] Improved installation experience
 - [ ] General usability improvements
 
 The current version will remain available while 2.0 is being developed.
